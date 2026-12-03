@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <string.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <termios.h>
@@ -9,10 +10,26 @@
 
 /*** defines ***/
 #define CTRL_KEY(k) ((k) & 0x1f) // strips upper 3 bits of char to 0 (emulating what Ctrl + wtv does)
+#define SLIM_VERSION "1.0.1"
+#define TILDE_COLOR "\x1b[38;2;99;102;241m" 
+#define COLOR_RESET "\x1b[39m"
+
+enum editorKey {
+  ARROW_LEFT = 1000,
+  ARROW_RIGHT,
+  ARROW_UP,
+  ARROW_DOWN,
+  PAGE_UP, // <esc>[5~
+  PAGE_DOWN, // <esc>[6~
+  HOME_KEY, // <esc>[1~, <esc>[7~, <esc>[H, or <esc>OH 
+  END_KEY, // <esc>[4~, <esc>[8~, <esc>[F, or <esc>OF
+  DEL_KEY // <esc>[3~
+};
 
 /*** data ***/
 struct editorConfig { // global struct to contain editors' state
-	int screenrows, screencols;
+	int cx, cy; // cursors' x & y pos
+	int screenrows, screencols; 
 	struct termios og_raw;
 } E;
 
@@ -46,38 +63,76 @@ void enableRawDawg() {	// turning off the canonical mode to render to user inter
 	if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) == -1) die("tcsetattr"); // writing the new terminal attributes back out
 }
 
-char editorReadKey() { // low-level keypress read
+int editorReadKey() { // low-level keypress read
 	int nread;
 	char c;
 	while ((nread = read(STDIN_FILENO, &c, 1)) != 1) {
 		if(nread == -1 && errno != EAGAIN) die("read");
 	}
-	return c;
+
+	if (c == '\x1b') { // mapping wasd with arrow keys
+		char seq[3];
+		
+		if (read(STDIN_FILENO, &seq[0], 1) != 1) return '\x1b';
+		if (read(STDIN_FILENO, &seq[1], 1) != 1) return '\x1b';
+		
+		if (seq[0] == '[') {
+			if (seq[1] >= '0' && seq[1] <= '9') {
+				if(read(STDIN_FILENO, &seq[2], 1) != 1) return '\x1b';
+				if (seq[2] == '~') {
+					switch (seq[1]){
+						case '1': return HOME_KEY;
+						case '3': return DEL_KEY;
+						case '4': return END_KEY;
+						case '5': return PAGE_UP;
+						case '6': return PAGE_DOWN;
+						case '7': return HOME_KEY;
+						case '8': return END_KEY;
+					}
+				}
+			} else {
+				switch (seq[1]) {
+					case 'A': return ARROW_UP;
+					case 'B': return ARROW_DOWN;
+					case 'C': return ARROW_RIGHT;
+					case 'D': return ARROW_LEFT;
+					case 'F': return END_KEY;
+					case 'H': return HOME_KEY;	  
+				}
+			}
+		} else if (seq[0] == '0') {
+			switch (seq[1]) {
+				case 'F': return END_KEY;
+				case 'H': return HOME_KEY;
+			}
+		}
+		return '\x1b';
+  	} else return c;
 }
 
 int getCursorPosition(int *rows, int *cols) { // n - device status report, can use to query terminal for status information, arg 6 to ask for the cursor position, then reading the reply from the standard input: 27[24:80R - esc seq Cursor Position Report
+	char buf[32];
+	unsigned int i = 0;
 
-	(void)rows;
-	(void)cols;
 	if (write(STDOUT_FILENO, "\x1b[6n", 4) != 4) return -1;
 
-	printf("\r\n");
-	char c;
-	while (read(STDIN_FILENO, &c, 1) == 1) {
-		if (iscntrl(c)) printf("%d\r\n",c);
-		else printf("%d ('%c')\r\n", c, c);
+	while (i < sizeof(buf) - 1) { // reading char until we hit the R
+		if (read(STDIN_FILENO, &buf[i], 1) != 1) break;
+		if (buf[i] == 'R') break;
+		i++;
 	}
+	buf[i] = '\0'; // null terminating the string
 
-	editorReadKey();
-	return -1;
+	if (buf[0] != '\x1b' || buf[1] != '[') return -1; // making sure it responded with an esc seq
+	if (sscanf(&buf[2], "%d;%d", rows, cols) != 2) return -1; // parsing 2 no using sscanf
+
+	return 0;
 }
-
-
 
 int getWindowSize(int *rows, int *cols) {
 	struct winsize ws; // on ioctl() success, we get the col width and row high val in this struct
 
-	if (1 || ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == -1 || ws.ws_col == 0) { // TIOCGWINSZ = Terminal IOCtl(Input/Output Control) Get WINdow SiZe).
+	if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == -1 || ws.ws_col == 0) { // TIOCGWINSZ = Terminal IOCtl(Input/Output trol) Get WINdow SiZe).
 		if (write(STDOUT_FILENO, "\x1b[999C\x1b[999B", 12) != 12) return -1; // fallback strategy as ioctl() cant req win size on all systems. C - cursor forward, B - cursor down, 2 esc sequences are sent one after the other, they cant go past the edge of the screen hence a big no (999)
 		return getCursorPosition(rows, cols);
 	}
@@ -89,8 +144,25 @@ int getWindowSize(int *rows, int *cols) {
 }
 
 /*** input ***/	
+void editorMoveCursor(int key) { // alowing user to move the cursor using wasd
+  switch (key) {
+    case ARROW_LEFT:
+      if (E.cx != 0) E.cx--;
+      break;
+    case ARROW_RIGHT:
+      if (E.cx != E.screencols - 1) E.cx++;
+      break;
+    case ARROW_UP:
+      if (E.cy != 0) E.cy--;
+      break;
+    case ARROW_DOWN:
+      if(E.cy != E.screenrows - 1) E.cy++;
+      break;
+  }
+}
+
 void editorProcessKeypress() { // mapping keypresses to editor operations
-	char c = editorReadKey();
+	int c = editorReadKey();
 	
 	switch (c) {
 		case CTRL_KEY('q'):
@@ -98,24 +170,98 @@ void editorProcessKeypress() { // mapping keypresses to editor operations
      			write(STDOUT_FILENO, "\x1b[H", 3);
 			exit(0);
 			break;
+		case PAGE_UP:
+		case PAGE_DOWN:
+			{
+				int times = E.screenrows;
+				while (times--) editorMoveCursor(c ==  PAGE_UP ? ARROW_UP : ARROW_DOWN);
+			}
+			break;
+		case HOME_KEY: 
+			E.cx = 0; 
+			break;
+		case END_KEY:
+	 		E.cx = E.screencols - 1;
+			break;		
+		case ARROW_UP:
+		case ARROW_DOWN:
+		case ARROW_LEFT:
+		case ARROW_RIGHT:
+			editorMoveCursor(c);
+			break;
 	}
 }
 
+/*** append buffer ***/
+typedef struct abuf { // creating a dynamic string type that supports one operation: appending
+	char *b;
+	int len;
+} abuf;
+
+#define ABUF_INIT {NULL,0} // constructor for abuf type (empty buffer) 
+
+void abAppend(abuf *ab, const char *s, int len) {
+	char *new = realloc(ab->b, ab->len + len); // allocating enough memory to hold the new string
+
+	if (new == NULL) return;
+	memcpy(&new[ab->len], s, len); // copying string s to the end of curr data in the buffer
+	ab->b = new; 
+	ab->len += len;
+}
+
+void abFree(abuf *ab) {
+	free(ab->b); // destructor 
+}
+
 /*** output ***/
-void editorDrawRows() { // drawing a column of tildes like vim
+void editorDrawRows(abuf *ab) { // drawing a column of tildes like vim
 	int row;
+	/* write(STDOUT_FILENO, "~", 1);
+    	   if (y < E.screenrows - 1) {
+     		 write(STDOUT_FILENO, "\r\n", 2);
+    	} */
 	for (row = 0; row < E.screenrows; row++) {
-		write(STDOUT_FILENO, "~\r\n", 3);
+		if (row == E.screenrows / 3) { // printing the welcome message
+			char welcome[80];
+			int welcomelen = snprintf(welcome, sizeof(welcome),
+			"Slim editor -- version %s", SLIM_VERSION);
+			if (welcomelen > E.screencols) welcomelen = E.screencols; // truncating the len of the string incase terminal too tiny
+																					    int padding = (E.screencols - welcomelen) / 2; // centering, tells how far from left of the string to start printing the string
+			if (padding) { // if first char, print tilda (~)
+  				abAppend(ab, TILDE_COLOR "~" COLOR_RESET, strlen(TILDE_COLOR "~" COLOR_RESET));
+				padding--;
+			}
+			while (padding--) abAppend(ab, " ", 1);
+			abAppend(ab, welcome, welcomelen);
+		} abAppend(ab, TILDE_COLOR "~" COLOR_RESET, strlen(TILDE_COLOR "~" COLOR_RESET)); 
+		
+		abAppend(ab, "\x1b[K", 3); //  K - erase in line default 0: erases right of the cursor line, 1: erases left of the cursor line, 2: erases the whole line
+		if (row < E.screenrows - 1) abAppend(ab, "\r\n", 2); 
 	}
 }	
 
 void editorRefreshScreen() { // clearing the screen
-	write(STDOUT_FILENO, "\x1b[2J", 4); // writing 4 bytes out to the terminal. 1st: \x1b - escape char or 27 in decimal. other 3: [2J - J: erase in display to clear the screen, args comes before the command - 2: means clearing the entire screen. <esc>[1J clears the screen up to where the cursor is, and <esc>[0J clears the screen from the cursor up to the end of the screen (0 is default - <esc>[J).
+	/* write(STDOUT_FILENO, "\x1b[2J", 4); // writing 4 bytes out to the terminal. 1st: \x1b - escape char or 27 in decimal. other 3: [2J - J: erase in display to clear the screen, args comes before the command - 2: means clearing the entire screen. <esc>[1J clears the screen up to where the cursor is, and <esc>[0J clears the screen from the cursor up to the end of the screen (0 is default - <esc>[J).
 	write(STDOUT_FILENO, "\x1b[H", 3); // repositioning to top-left corner to draw the editor interface. H - cursor position, 2 arg: row no & col no(centre for 80x24 will be <esc>[12;40H).
-	
-	editorDrawRows();
+	write(STDOUT_FILENO, "\x1b[H", 3); 
+	editorDrawRows(); */
 
-	write(STDOUT_FILENO, "\x1b[H", 3);
+	abuf ab = ABUF_INIT;
+
+	abAppend(&ab, "\x1b[?25l", 6); // ?25 - hiding cursor before refreshing the screen (to stop the flicker effect) 		
+	// abAppend(&ab, "\x1b[2J", 4); opting to clear each line as we redraw them
+        abAppend(&ab, "\x1b[H", 3);		
+	
+	editorDrawRows(&ab);
+
+	char buf[32];
+	snprintf(buf, sizeof(buf), "\x1b[%d;%dH", E.cy + 1, E.cx + 1); // terminal uses 1-based indexing hence + 1. we can specify the exact po we want the cursor to move to now
+	abAppend(&ab, buf, strlen(buf));
+
+	abAppend(&ab, "\x1b[?25h", 6); // h - set mode, l - reset mode
+	
+	write(STDOUT_FILENO, ab.b, ab.len);
+	abFree(&ab);
 }
 
 /*** init ***/
@@ -133,8 +279,10 @@ void editorRefreshScreen() { // clearing the screen
 } stopped printing keypresses */
 
 void initEditor() { // initializing all fields in E struct
+	E.cx = 0;
+	E.cy = 0;
 	if (getWindowSize(&E.screenrows, &E.screencols) == -1) die("getWindowSize");
-} 
+}
 
 int main() {
 	enableRawDawg();
