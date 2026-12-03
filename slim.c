@@ -5,6 +5,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <sys/types.h>
 #include <termios.h>
 #include <errno.h>
 
@@ -15,21 +16,28 @@
 #define COLOR_RESET "\x1b[39m"
 
 enum editorKey {
-  ARROW_LEFT = 1000,
-  ARROW_RIGHT,
-  ARROW_UP,
-  ARROW_DOWN,
-  PAGE_UP, // <esc>[5~
-  PAGE_DOWN, // <esc>[6~
-  HOME_KEY, // <esc>[1~, <esc>[7~, <esc>[H, or <esc>OH 
-  END_KEY, // <esc>[4~, <esc>[8~, <esc>[F, or <esc>OF
-  DEL_KEY // <esc>[3~
+	ARROW_LEFT = 1000,
+	ARROW_RIGHT,
+	ARROW_UP,
+	ARROW_DOWN,
+	PAGE_UP, // <esc>[5~
+	PAGE_DOWN, // <esc>[6~
+	HOME_KEY, // <esc>[1~, <esc>[7~, <esc>[H, or <esc>OH 
+	END_KEY, // <esc>[4~, <esc>[8~, <esc>[F, or <esc>OF
+	DEL_KEY // <esc>[3~
 };
 
 /*** data ***/
+typedef struct erow { // editor row - data type to store row of text
+	int size;
+	char *chars;
+} erow;
+
 struct editorConfig { // global struct to contain editors' state
 	int cx, cy; // cursors' x & y pos
 	int screenrows, screencols; 
+	int numrows; 
+	erow row;
 	struct termios og_raw;
 } E;
 
@@ -143,6 +151,96 @@ int getWindowSize(int *rows, int *cols) {
 	}
 }
 
+/*** file i/o ***/
+void editorOpen() {
+	char *line = "yo, ts lit";
+	ssize_t linelen = 10;
+
+	E.row.size = linelen;
+	E.row.chars = malloc(linelen + 1);
+	memcpy(E.row.chars, line, linelen);
+	E.row.chars[linelen] = '\0';
+	E.numrows = 1;
+}
+
+/*** append buffer ***/
+typedef struct abuf { // creating a dynamic string type that supports one operation: appending
+	char *b;
+	int len;
+} abuf;
+
+#define ABUF_INIT {NULL,0} // constructor for abuf type (empty buffer) 
+
+void abAppend(abuf *ab, const char *s, int len) {
+	char *new = realloc(ab->b, ab->len + len); // allocating enough memory to hold the new string
+
+	if (new == NULL) return;
+	memcpy(&new[ab->len], s, len); // copying string s to the end of curr data in the buffer
+	ab->b = new; 
+	ab->len += len;
+}
+
+void abFree(abuf *ab) {
+	free(ab->b); // destructor 
+}
+
+/*** output ***/
+void editorDrawRows(abuf *ab) { // drawing a column of tildes like vim
+	int row;
+	/* write(STDOUT_FILENO, "~", 1);
+    	   if (y < E.screenrows - 1) {
+     		 write(STDOUT_FILENO, "\r\n", 2);
+    	} */
+	for (row = 0; row < E.screenrows; row++) {
+		if (row >= E.numrows) {
+			if (row == E.screenrows / 3) { // printing the welcome message
+				char welcome[80];
+				int welcomelen = snprintf(welcome, sizeof(welcome),
+				"Slim editor -- version %s", SLIM_VERSION);
+				if (welcomelen > E.screencols) welcomelen = E.screencols; // truncating the len of the string incase terminal too tiny
+																						    int padding = (E.screencols - welcomelen) / 2; // centering, tells how far from left of the string to start printing the string
+				if (padding) { // if first char, print tilda (~)
+					abAppend(ab, TILDE_COLOR "~" COLOR_RESET, strlen(TILDE_COLOR "~" COLOR_RESET));
+					padding--;
+				}
+				while (padding--) abAppend(ab, " ", 1);
+				abAppend(ab, welcome, welcomelen);
+			} else abAppend(ab, TILDE_COLOR "~" COLOR_RESET, strlen(TILDE_COLOR "~" COLOR_RESET)); 
+		} else { // displaying the chars of text buffer
+			int len = E.row.size;
+			if (len > E.screencols) len = E.screencols;
+			abAppend(ab, E.row.chars, len);
+		}
+
+		abAppend(ab, "\x1b[K", 3); //  K - erase in line default 0: erases right of the cursor line, 1: erases left of the cursor line, 2: erases the whole line
+		if (row < E.screenrows - 1) abAppend(ab, "\r\n", 2); 
+	}
+}	
+
+void editorRefreshScreen() { // clearing the screen
+	/* write(STDOUT_FILENO, "\x1b[2J", 4); // writing 4 bytes out to the terminal. 1st: \x1b - escape char or 27 in decimal. other 3: [2J - J: erase in display to clear the screen, args comes before the command - 2: means clearing the entire screen. <esc>[1J clears the screen up to where the cursor is, and <esc>[0J clears the screen from the cursor up to the end of the screen (0 is default - <esc>[J).
+	write(STDOUT_FILENO, "\x1b[H", 3); // repositioning to top-left corner to draw the editor interface. H - cursor position, 2 arg: row no & col no(centre for 80x24 will be <esc>[12;40H).
+	write(STDOUT_FILENO, "\x1b[H", 3); 
+	editorDrawRows(); */
+
+	abuf ab = ABUF_INIT;
+
+	abAppend(&ab, "\x1b[?25l", 6); // ?25 - hiding cursor before refreshing the screen (to stop the flicker effect) 		
+	// abAppend(&ab, "\x1b[2J", 4); opting to clear each line as we redraw them
+        abAppend(&ab, "\x1b[H", 3);		
+	
+	editorDrawRows(&ab);
+
+	char buf[32];
+	snprintf(buf, sizeof(buf), "\x1b[%d;%dH", E.cy + 1, E.cx + 1); // terminal uses 1-based indexing hence + 1. we can specify the exact po we want the cursor to move to now
+	abAppend(&ab, buf, strlen(buf));
+
+	abAppend(&ab, "\x1b[?25h", 6); // h - set mode, l - reset mode
+	
+	write(STDOUT_FILENO, ab.b, ab.len);
+	abFree(&ab);
+}
+
 /*** input ***/	
 void editorMoveCursor(int key) { // alowing user to move the cursor using wasd
   switch (key) {
@@ -192,78 +290,6 @@ void editorProcessKeypress() { // mapping keypresses to editor operations
 	}
 }
 
-/*** append buffer ***/
-typedef struct abuf { // creating a dynamic string type that supports one operation: appending
-	char *b;
-	int len;
-} abuf;
-
-#define ABUF_INIT {NULL,0} // constructor for abuf type (empty buffer) 
-
-void abAppend(abuf *ab, const char *s, int len) {
-	char *new = realloc(ab->b, ab->len + len); // allocating enough memory to hold the new string
-
-	if (new == NULL) return;
-	memcpy(&new[ab->len], s, len); // copying string s to the end of curr data in the buffer
-	ab->b = new; 
-	ab->len += len;
-}
-
-void abFree(abuf *ab) {
-	free(ab->b); // destructor 
-}
-
-/*** output ***/
-void editorDrawRows(abuf *ab) { // drawing a column of tildes like vim
-	int row;
-	/* write(STDOUT_FILENO, "~", 1);
-    	   if (y < E.screenrows - 1) {
-     		 write(STDOUT_FILENO, "\r\n", 2);
-    	} */
-	for (row = 0; row < E.screenrows; row++) {
-		if (row == E.screenrows / 3) { // printing the welcome message
-			char welcome[80];
-			int welcomelen = snprintf(welcome, sizeof(welcome),
-			"Slim editor -- version %s", SLIM_VERSION);
-			if (welcomelen > E.screencols) welcomelen = E.screencols; // truncating the len of the string incase terminal too tiny
-																					    int padding = (E.screencols - welcomelen) / 2; // centering, tells how far from left of the string to start printing the string
-			if (padding) { // if first char, print tilda (~)
-  				abAppend(ab, TILDE_COLOR "~" COLOR_RESET, strlen(TILDE_COLOR "~" COLOR_RESET));
-				padding--;
-			}
-			while (padding--) abAppend(ab, " ", 1);
-			abAppend(ab, welcome, welcomelen);
-		} abAppend(ab, TILDE_COLOR "~" COLOR_RESET, strlen(TILDE_COLOR "~" COLOR_RESET)); 
-		
-		abAppend(ab, "\x1b[K", 3); //  K - erase in line default 0: erases right of the cursor line, 1: erases left of the cursor line, 2: erases the whole line
-		if (row < E.screenrows - 1) abAppend(ab, "\r\n", 2); 
-	}
-}	
-
-void editorRefreshScreen() { // clearing the screen
-	/* write(STDOUT_FILENO, "\x1b[2J", 4); // writing 4 bytes out to the terminal. 1st: \x1b - escape char or 27 in decimal. other 3: [2J - J: erase in display to clear the screen, args comes before the command - 2: means clearing the entire screen. <esc>[1J clears the screen up to where the cursor is, and <esc>[0J clears the screen from the cursor up to the end of the screen (0 is default - <esc>[J).
-	write(STDOUT_FILENO, "\x1b[H", 3); // repositioning to top-left corner to draw the editor interface. H - cursor position, 2 arg: row no & col no(centre for 80x24 will be <esc>[12;40H).
-	write(STDOUT_FILENO, "\x1b[H", 3); 
-	editorDrawRows(); */
-
-	abuf ab = ABUF_INIT;
-
-	abAppend(&ab, "\x1b[?25l", 6); // ?25 - hiding cursor before refreshing the screen (to stop the flicker effect) 		
-	// abAppend(&ab, "\x1b[2J", 4); opting to clear each line as we redraw them
-        abAppend(&ab, "\x1b[H", 3);		
-	
-	editorDrawRows(&ab);
-
-	char buf[32];
-	snprintf(buf, sizeof(buf), "\x1b[%d;%dH", E.cy + 1, E.cx + 1); // terminal uses 1-based indexing hence + 1. we can specify the exact po we want the cursor to move to now
-	abAppend(&ab, buf, strlen(buf));
-
-	abAppend(&ab, "\x1b[?25h", 6); // h - set mode, l - reset mode
-	
-	write(STDOUT_FILENO, ab.b, ab.len);
-	abFree(&ab);
-}
-
 /*** init ***/
 /* int main() {
 	enableRawDawg(); // disabling the canonical mode -> raw mode
@@ -281,13 +307,16 @@ void editorRefreshScreen() { // clearing the screen
 void initEditor() { // initializing all fields in E struct
 	E.cx = 0;
 	E.cy = 0;
+	E.numrows = 0;
+
 	if (getWindowSize(&E.screenrows, &E.screencols) == -1) die("getWindowSize");
 }
 
 int main() {
 	enableRawDawg();
 	initEditor();
-
+	editorOpen();
+		
 	while (1) {
 		editorRefreshScreen();
 		editorProcessKeypress();
