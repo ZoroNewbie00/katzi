@@ -1,4 +1,8 @@
 /*** includes ***/
+#define _DEFAULT_SOURCE // making the code more portable (feature test macro)
+#define _BSD_SOURCE
+#define _GNU_SOURCE
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <ctype.h>
@@ -35,9 +39,10 @@ typedef struct erow { // editor row - data type to store row of text
 
 struct editorConfig { // global struct to contain editors' state
 	int cx, cy; // cursors' x & y pos
+	int rowoff, coloff; // row offet - vertical scrolling, coloff - horizontal scrolling
 	int screenrows, screencols; 
 	int numrows; 
-	erow row;
+	erow *row; // to store multiple lines
 	struct termios og_raw;
 } E;
 
@@ -151,16 +156,32 @@ int getWindowSize(int *rows, int *cols) {
 	}
 }
 
-/*** file i/o ***/
-void editorOpen() {
-	char *line = "yo, ts lit";
-	ssize_t linelen = 10;
+/*** row operations ***/
+void editorAppendRow(char *s, size_t len){
+	E.row = realloc(E.row, sizeof(erow) * (E.numrows + 1));
 
-	E.row.size = linelen;
-	E.row.chars = malloc(linelen + 1);
-	memcpy(E.row.chars, line, linelen);
-	E.row.chars[linelen] = '\0';
-	E.numrows = 1;
+	int at = E.numrows;
+	E.row[at].size = len;
+	E.row[at].chars = malloc(len + 1);
+	memcpy(E.row[at].chars, s, len);
+	E.row[at].chars[len] = '\0';
+	E.numrows++;
+}
+
+/*** file i/o ***/
+void editorOpen(char *filename) {
+	FILE *fp = fopen(filename, "r");
+	if (!fp) die("fopen");
+
+	char *line = NULL; // points to the texts' memory
+	size_t linecap = 0; // know how much memory is allocated. -1 - eof
+	ssize_t linelen;
+	while((linelen = getline(&line, &linecap, fp)) != -1) { // getline cuz we dk how much memory to allocate for each line
+		while (linelen > 0 && (line[linelen - 1] == '\n' || line[linelen - 1] == '\r')) linelen--; // stripping off cr & nl
+		editorAppendRow(line, linelen);	
+	}
+	free(line);
+	fclose(fp);
 }
 
 /*** append buffer ***/
@@ -185,15 +206,23 @@ void abFree(abuf *ab) {
 }
 
 /*** output ***/
+void editorScroll() {
+	if (E.cy < E.rowoff) E.rowoff = E.cy; // checks if the cursor is above the visible window
+	if (E.cy >= E.rowoff + E.screenrows) E.rowoff = E.cy - E.screenrows + 1; // checks if the cursor is past the bottom visible window
+	if (E.cx < E.coloff) E.coloff = E.cx;
+	if (E.cx >= E.coloff + E.screencols) E.coloff = E.cx - E.screencols + 1;
+}
+
 void editorDrawRows(abuf *ab) { // drawing a column of tildes like vim
 	int row;
 	/* write(STDOUT_FILENO, "~", 1);
-    	   if (y < E.screenrows - 1) {
+    	   if (row < E.screenrows - 1) {
      		 write(STDOUT_FILENO, "\r\n", 2);
     	} */
 	for (row = 0; row < E.screenrows; row++) {
-		if (row >= E.numrows) {
-			if (row == E.screenrows / 3) { // printing the welcome message
+		int filerow = row + E.rowoff;
+		if (filerow >= E.numrows) {
+			if (E.numrows == 0 && row == E.screenrows / 3) { // printing the welcome message (only if the text buffer is completely empty
 				char welcome[80];
 				int welcomelen = snprintf(welcome, sizeof(welcome),
 				"Slim editor -- version %s", SLIM_VERSION);
@@ -207,9 +236,10 @@ void editorDrawRows(abuf *ab) { // drawing a column of tildes like vim
 				abAppend(ab, welcome, welcomelen);
 			} else abAppend(ab, TILDE_COLOR "~" COLOR_RESET, strlen(TILDE_COLOR "~" COLOR_RESET)); 
 		} else { // displaying the chars of text buffer
-			int len = E.row.size;
+			int len = E.row[filerow].size - E.coloff;
+			if (len < 0) len = 0;
 			if (len > E.screencols) len = E.screencols;
-			abAppend(ab, E.row.chars, len);
+			abAppend(ab, &E.row[filerow].chars[E.coloff], len);
 		}
 
 		abAppend(ab, "\x1b[K", 3); //  K - erase in line default 0: erases right of the cursor line, 1: erases left of the cursor line, 2: erases the whole line
@@ -222,6 +252,7 @@ void editorRefreshScreen() { // clearing the screen
 	write(STDOUT_FILENO, "\x1b[H", 3); // repositioning to top-left corner to draw the editor interface. H - cursor position, 2 arg: row no & col no(centre for 80x24 will be <esc>[12;40H).
 	write(STDOUT_FILENO, "\x1b[H", 3); 
 	editorDrawRows(); */
+	editorScroll();
 
 	abuf ab = ABUF_INIT;
 
@@ -232,7 +263,7 @@ void editorRefreshScreen() { // clearing the screen
 	editorDrawRows(&ab);
 
 	char buf[32];
-	snprintf(buf, sizeof(buf), "\x1b[%d;%dH", E.cy + 1, E.cx + 1); // terminal uses 1-based indexing hence + 1. we can specify the exact po we want the cursor to move to now
+	snprintf(buf, sizeof(buf), "\x1b[%d;%dH", (E.cy - E.rowoff) + 1, (E.cx - E.coloff) + 1); // terminal uses 1-based indexing hence + 1. we can specify the exact po we want the cursor to move to now
 	abAppend(&ab, buf, strlen(buf));
 
 	abAppend(&ab, "\x1b[?25h", 6); // h - set mode, l - reset mode
@@ -243,19 +274,19 @@ void editorRefreshScreen() { // clearing the screen
 
 /*** input ***/	
 void editorMoveCursor(int key) { // alowing user to move the cursor using wasd
-  switch (key) {
-    case ARROW_LEFT:
-      if (E.cx != 0) E.cx--;
-      break;
-    case ARROW_RIGHT:
-      if (E.cx != E.screencols - 1) E.cx++;
-      break;
-    case ARROW_UP:
-      if (E.cy != 0) E.cy--;
-      break;
-    case ARROW_DOWN:
-      if(E.cy != E.screenrows - 1) E.cy++;
-      break;
+	switch (key) {
+		case ARROW_LEFT:
+			if (E.cx != 0) E.cx--;
+			break;
+		case ARROW_RIGHT:
+			E.cx++;
+			break;
+		case ARROW_UP:
+			if (E.cy != 0) E.cy--;
+			break;
+		case ARROW_DOWN:
+			if(E.cy < E.numrows) E.cy++;
+			break;
   }
 }
 
@@ -307,15 +338,18 @@ void editorProcessKeypress() { // mapping keypresses to editor operations
 void initEditor() { // initializing all fields in E struct
 	E.cx = 0;
 	E.cy = 0;
+	E.rowoff = 0;
+	E.coloff = 0;
 	E.numrows = 0;
+	E.row = NULL;
 
 	if (getWindowSize(&E.screenrows, &E.screencols) == -1) die("getWindowSize");
 }
 
-int main() {
+int main(int argc, char *argv[]) {
 	enableRawDawg();
 	initEditor();
-	editorOpen();
+	if (argc >= 2) editorOpen(argv[1]); // if user passed a filename as cmd line arg, we check it like this and pass it the filename. no arg - blank file
 		
 	while (1) {
 		editorRefreshScreen();
