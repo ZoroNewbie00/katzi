@@ -5,17 +5,20 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdarg.h>
 #include <ctype.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <sys/types.h>
+#include <time.h>
 #include <termios.h>
 #include <errno.h>
 
 /*** defines ***/
 #define CTRL_KEY(k) ((k) & 0x1f) // strips upper 3 bits of char to 0 (emulating what Ctrl + wtv does)
-#define SLIM_VERSION "1.0.1"
+#define SLIM_VERSION "0.0.2"
+#define SLIM_TAB_STOP 8
 #define TILDE_COLOR "\x1b[38;2;99;102;241m" 
 #define COLOR_RESET "\x1b[39m"
 
@@ -34,15 +37,21 @@ enum editorKey {
 /*** data ***/
 typedef struct erow { // editor row - data type to store row of text
 	int size;
+	int rsize; // size of the tab
 	char *chars;
+	char *render; // using it for tabs now
 } erow;
 
 struct editorConfig { // global struct to contain editors' state
-	int cx, cy; // cursors' x & y pos
+	int cx, cy; // cursors' x & y pos (index into the char field)
+	int rx; // index into the render field
 	int rowoff, coloff; // row offet - vertical scrolling, coloff - horizontal scrolling
 	int screenrows, screencols; 
 	int numrows; 
 	erow *row; // to store multiple lines
+	char *filename; // to display the filename in the status bar
+	char statusmsg[80]; // to display messages to the user (prompting for input during a search)
+	time_t statusmsg_time; // to delete in a few seconds after displaying
 	struct termios og_raw;
 } E;
 
@@ -157,6 +166,33 @@ int getWindowSize(int *rows, int *cols) {
 }
 
 /*** row operations ***/
+int editorRowCxToRx(erow *row, int cx) {
+	int rx = 0; // just to the left of the next tab stop
+	for (int j = 0; j < cx; j++) {
+		if (row->chars[j] == '\t')
+			rx += (SLIM_TAB_STOP - 1) - (rx % SLIM_TAB_STOP); // rx % SLIM_TAB_STOP - to find out how many cols we are to the right of the last tab stop, SLIM_TAB_STOP - 1 - to find out how many cols we are to the left of the next tab stop 
+		rx++;
+	}
+	return rx;
+}
+void editorUpdateRow(erow *row) {
+	int j,tabs = 0;
+	for (j = 0; j < row->size; j++) 
+		if (row->chars[j] == '\t') tabs++;
+
+	free(row->render);
+	row->render = malloc(row->size + tabs*(SLIM_TAB_STOP - 1) + 1); //row->size counts 1 hence *7 (max char to denote a tab is 8)
+
+	int idx = 0; // no of chars we will copy
+	for (j = 0; j < row->size; j++) {
+		if (row->chars[j] == '\t') {
+			row->render[idx++] = ' ';
+			while (idx % 8 != 0) row->render[idx++] = ' '; // appending until getting a tab stop
+		} else row->render[idx++] = row->chars[j];		
+	}
+	row->render[idx] = '\0';
+	row->rsize = idx;
+}
 void editorAppendRow(char *s, size_t len){
 	E.row = realloc(E.row, sizeof(erow) * (E.numrows + 1));
 
@@ -165,11 +201,19 @@ void editorAppendRow(char *s, size_t len){
 	E.row[at].chars = malloc(len + 1);
 	memcpy(E.row[at].chars, s, len);
 	E.row[at].chars[len] = '\0';
+
+	E.row[at].rsize = 0;
+	E.row[at].render = NULL;
+	editorUpdateRow(&E.row[at]);
+
 	E.numrows++;
 }
 
 /*** file i/o ***/
-void editorOpen(char *filename) {
+void editorOpen(char *filename) { // reading the whole file in as input
+	free(E.filename);
+	E.filename = strdup(filename); 
+	
 	FILE *fp = fopen(filename, "r");
 	if (!fp) die("fopen");
 
@@ -207,10 +251,13 @@ void abFree(abuf *ab) {
 
 /*** output ***/
 void editorScroll() {
+	E.rx = 0;
+	if (E.cy < E.numrows) E.rx = editorRowCxToRx(&E.row[E.cy], E.cx); // setting E.rx to its proper val
+
 	if (E.cy < E.rowoff) E.rowoff = E.cy; // checks if the cursor is above the visible window
 	if (E.cy >= E.rowoff + E.screenrows) E.rowoff = E.cy - E.screenrows + 1; // checks if the cursor is past the bottom visible window
-	if (E.cx < E.coloff) E.coloff = E.cx;
-	if (E.cx >= E.coloff + E.screencols) E.coloff = E.cx - E.screencols + 1;
+	if (E.rx < E.coloff) E.coloff = E.rx;
+	if (E.rx >= E.coloff + E.screencols) E.coloff = E.rx - E.screencols + 1;
 }
 
 void editorDrawRows(abuf *ab) { // drawing a column of tildes like vim
@@ -236,16 +283,47 @@ void editorDrawRows(abuf *ab) { // drawing a column of tildes like vim
 				abAppend(ab, welcome, welcomelen);
 			} else abAppend(ab, TILDE_COLOR "~" COLOR_RESET, strlen(TILDE_COLOR "~" COLOR_RESET)); 
 		} else { // displaying the chars of text buffer
-			int len = E.row[filerow].size - E.coloff;
+			int len = E.row[filerow].rsize - E.coloff;
 			if (len < 0) len = 0;
 			if (len > E.screencols) len = E.screencols;
-			abAppend(ab, &E.row[filerow].chars[E.coloff], len);
+			abAppend(ab, &E.row[filerow].render[E.coloff], len);
 		}
 
 		abAppend(ab, "\x1b[K", 3); //  K - erase in line default 0: erases right of the cursor line, 1: erases left of the cursor line, 2: erases the whole line
-		if (row < E.screenrows - 1) abAppend(ab, "\r\n", 2); 
+		abAppend(ab, "\r\n", 2); 
 	}
 }	
+
+void editorDrawStatusBar(struct abuf *ab) { // status bar at the bottom
+	abAppend(ab, "\x1b[7m", 4); // switch to inverted colors. m - select graphic rendition (1 - bold, 4 - underscore, 5 - blink, 7 - inverted colors, default 0 - clears all attributes)
+	
+	char status[80], rstatus[80];
+	int len = snprintf(status, sizeof(status), "%.20s - %d lines", E.filename ? E.filename : "[No Name]", E.numrows);
+	int rlen = snprintf(rstatus, sizeof(rstatus), "%d/%d", E.cy + 1, E.numrows);
+	if (len > E.screencols) len = E.screencols;
+	abAppend(ab, status, len);
+
+	while (len < E.screencols) {
+		if (E.screencols - len == rlen) {
+			abAppend(ab, rstatus, rlen);
+			break;
+		} else {
+			abAppend(ab, " ", 1);
+			len++;
+		}
+	}
+	
+	abAppend(ab, "\x1b[m", 3); // back to normal formatting
+	abAppend(ab, "\r\n", 2); // newline after the first status bar line
+}
+
+void editorDrawMessageBar(struct abuf *ab) {
+	abAppend(ab, "\x1b[K", 3); // clearing the message bar
+	int msglen = strlen(E.statusmsg);
+	if (msglen > E.screencols) msglen = E.screencols;
+	if (msglen && time(NULL) - E.statusmsg_time < 4) // display the message only if it is less than 4 seconds old
+		abAppend(ab, E.statusmsg, msglen);
+}
 
 void editorRefreshScreen() { // clearing the screen
 	/* write(STDOUT_FILENO, "\x1b[2J", 4); // writing 4 bytes out to the terminal. 1st: \x1b - escape char or 27 in decimal. other 3: [2J - J: erase in display to clear the screen, args comes before the command - 2: means clearing the entire screen. <esc>[1J clears the screen up to where the cursor is, and <esc>[0J clears the screen from the cursor up to the end of the screen (0 is default - <esc>[J).
@@ -261,9 +339,11 @@ void editorRefreshScreen() { // clearing the screen
         abAppend(&ab, "\x1b[H", 3);		
 	
 	editorDrawRows(&ab);
+	editorDrawStatusBar(&ab);
+	editorDrawMessageBar(&ab);
 
 	char buf[32];
-	snprintf(buf, sizeof(buf), "\x1b[%d;%dH", (E.cy - E.rowoff) + 1, (E.cx - E.coloff) + 1); // terminal uses 1-based indexing hence + 1. we can specify the exact po we want the cursor to move to now
+	snprintf(buf, sizeof(buf), "\x1b[%d;%dH", (E.cy - E.rowoff) + 1, (E.rx - E.coloff) + 1); // terminal uses 1-based indexing hence + 1. we can specify the exact po we want the cursor to move to now
 	abAppend(&ab, buf, strlen(buf));
 
 	abAppend(&ab, "\x1b[?25h", 6); // h - set mode, l - reset mode
@@ -272,14 +352,32 @@ void editorRefreshScreen() { // clearing the screen
 	abFree(&ab);
 }
 
+void editorSetStatusMessage(const char *fmt, ...) { // variadic function - takes a formatted string and variable no of arguments (like printf() family of functions)
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(E.statusmsg, sizeof(E.statusmsg), fmt, ap); // calls va_arg() for each argument
+	va_end(ap);
+	E.statusmsg_time = time(NULL);
+}
+
 /*** input ***/	
 void editorMoveCursor(int key) { // alowing user to move the cursor using wasd
+	erow *row = (E.cy >= E.numrows) ? NULL : &E.row[E.cy]; // check whether cursor is on an actual line
+	
 	switch (key) {
 		case ARROW_LEFT:
 			if (E.cx != 0) E.cx--;
+			else if (E.cy > 0) { // allowing to move to the end of prev line if user presses <- at the beginning of a line
+				E.cy--;
+				E.cx = E.row[E.cy].size;
+			} 
 			break;
 		case ARROW_RIGHT:
-			E.cx++;
+			if (row && E.cx < row ->size) E.cx++; // check whether we are at the left end of the line
+			else if (row && E.cx == row->size) { //allowing user to go to beginning of the next line when pressed -> at the end of a line
+				E.cy++;
+				E.cx = 0;
+			}
 			break;
 		case ARROW_UP:
 			if (E.cy != 0) E.cy--;
@@ -287,6 +385,10 @@ void editorMoveCursor(int key) { // alowing user to move the cursor using wasd
 		case ARROW_DOWN:
 			if(E.cy < E.numrows) E.cy++;
 			break;
+
+	row = (E.cy >= E.numrows) ? NULL : &E.row[E.cy]; // set row again cuz can point to a different line
+	int rowlen = row ? row->size : 0; // snapping cursor to eof
+	if (E.cx > rowlen) E.cx = rowlen;	
   }
 }
 
@@ -302,15 +404,21 @@ void editorProcessKeypress() { // mapping keypresses to editor operations
 		case PAGE_UP:
 		case PAGE_DOWN:
 			{
+				if (c == PAGE_UP) E.cy = E.rowoff;
+				else if (c == PAGE_DOWN) {
+					E.cy = E.rowoff + E.screenrows - 1;
+					if (E.cy > E.numrows) E.cy = E.numrows;
+				}
+
 				int times = E.screenrows;
 				while (times--) editorMoveCursor(c ==  PAGE_UP ? ARROW_UP : ARROW_DOWN);
 			}
 			break;
-		case HOME_KEY: 
+		case HOME_KEY: // brings the cursor to the beginning of the line
 			E.cx = 0; 
 			break;
-		case END_KEY:
-	 		E.cx = E.screencols - 1;
+		case END_KEY: // brings the cursor to the end of the current line
+			if (E.cy < E.numrows) E.cx = E.row[E.cy].size;
 			break;		
 		case ARROW_UP:
 		case ARROW_DOWN:
@@ -338,12 +446,17 @@ void editorProcessKeypress() { // mapping keypresses to editor operations
 void initEditor() { // initializing all fields in E struct
 	E.cx = 0;
 	E.cy = 0;
+	E.rx = 0;
 	E.rowoff = 0;
 	E.coloff = 0;
 	E.numrows = 0;
 	E.row = NULL;
+	E.filename = NULL;
+	E.statusmsg[0] = '\0';
+	E.statusmsg_time = 0;
 
 	if (getWindowSize(&E.screenrows, &E.screencols) == -1) die("getWindowSize");
+	E.screenrows -= 2; // to not draw a line of text at the bottom of the screen (making room for the status bar)
 }
 
 int main(int argc, char *argv[]) {
@@ -351,6 +464,8 @@ int main(int argc, char *argv[]) {
 	initEditor();
 	if (argc >= 2) editorOpen(argv[1]); // if user passed a filename as cmd line arg, we check it like this and pass it the filename. no arg - blank file
 		
+	editorSetStatusMessage("HELP: Ctrl-q = quit");
+
 	while (1) {
 		editorRefreshScreen();
 		editorProcessKeypress();
