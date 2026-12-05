@@ -14,11 +14,13 @@
 #include <time.h>
 #include <termios.h>
 #include <errno.h>
+#include <fcntl.h>
 
 /*** defines ***/
 #define CTRL_KEY(k) ((k) & 0x1f) // strips upper 3 bits of char to 0 (emulating what Ctrl + wtv does)
-#define SLIM_VERSION "0.0.2"
+#define SLIM_VERSION "0.0.3"
 #define SLIM_TAB_STOP 8
+#define SLIM_QUIT_TIMES 3
 #define TILDE_COLOR "\x1b[38;2;99;102;241m" 
 #define COLOR_RESET "\x1b[39m"
 
@@ -31,7 +33,8 @@ enum editorKey {
 	PAGE_DOWN, // <esc>[6~
 	HOME_KEY, // <esc>[1~, <esc>[7~, <esc>[H, or <esc>OH 
 	END_KEY, // <esc>[4~, <esc>[8~, <esc>[F, or <esc>OF
-	DEL_KEY // <esc>[3~
+	DEL_KEY, // <esc>[3~
+	BACKSPACE = 127 
 };
 
 /*** data ***/
@@ -50,14 +53,19 @@ struct editorConfig { // global struct to contain editors' state
 	int numrows; 
 	erow *row; // to store multiple lines
 	char *filename; // to display the filename in the status bar
+	int dirty; // if it has been modified since opening or saving the file
 	char statusmsg[80]; // to display messages to the user (prompting for input during a search)
 	time_t statusmsg_time; // to delete in a few seconds after displaying
 	struct termios og_raw;
 } E;
 
-/*** terminal ***/
-void die(const char *s); // forward declaration
+/*** prototypes ***/
+void die(const char *s); 
+void editorSetStatusMessage(const char *fmt, ...);
+void editorRefreshScreen();
+char *editorPrompt(char *prompt);
 
+/*** terminal ***/
 void disableRaw() { // restoring terminals og attr when program exits
 	if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &E.og_raw) == -1) die("tcsetattr"); // TCSAFLUSH flushes any unread inputs 
 }
@@ -193,10 +201,12 @@ void editorUpdateRow(erow *row) {
 	row->render[idx] = '\0';
 	row->rsize = idx;
 }
-void editorAppendRow(char *s, size_t len){
-	E.row = realloc(E.row, sizeof(erow) * (E.numrows + 1));
+void editorInsertRow(int at, char *s, size_t len){
+	if (at < 0 || at > E.numrows) return;
 
-	int at = E.numrows;
+	E.row = realloc(E.row, sizeof(erow) * (E.numrows + 1));
+	memmove(&E.row[at + 1], &E.row[at], sizeof(erow) * (E.numrows - at));
+
 	E.row[at].size = len;
 	E.row[at].chars = malloc(len + 1);
 	memcpy(E.row[at].chars, s, len);
@@ -207,9 +217,103 @@ void editorAppendRow(char *s, size_t len){
 	editorUpdateRow(&E.row[at]);
 
 	E.numrows++;
+	E.dirty++;
+}
+
+void editorFreeRow(erow *row) {
+	free(row->render);
+	free(row->chars);
+}
+
+void editorDelRow(int at) {
+	if (at < 0 || at >= E.numrows) return;
+	editorFreeRow(&E.row[at]);
+	memmove(&E.row[at], &E.row[at + 1], sizeof(erow) * (E.numrows - at - 1));
+	E.numrows--;
+	E.dirty++;
+}
+
+void editorRowInsertChar(erow *row, int at, int c) { // inserting a single char into an erow
+	if (at < 0 || at > row->size) at = row->size; 
+	row->chars = realloc(row->chars, row->size + 2);
+	memmove(&row->chars[at + 1], &row->chars[at], row->size - at + 1); // memmove safer to use than memcopy when source & destination overlaps
+	row->size++;
+	row->chars[at] = c;
+	editorUpdateRow(row);
+	E.dirty++;
+}
+
+void editorRowAppendString(erow *row, char *s, size_t len) { // backspacing at the start of a line
+	row->chars = realloc(row->chars, row->size + len + 1);
+	memcpy(&row->chars[row->size], s, len);
+	row->size += len;
+	row->chars[row->size] = '\0';
+	editorUpdateRow(row);
+	E.dirty++;
+}
+
+void editorRowDelChar(erow *row, int at) {
+	if (at < 0 || at >= row->size) return;
+	memmove(&row->chars[at], &row->chars[at + 1], row->size - at);
+	row->size--;
+	editorUpdateRow(row);
+	E.dirty++;
+}
+
+/*** editor operations ***/
+void editorInsertChar(int c) {
+	if (E.cy == E.numrows) editorInsertRow(E.numrows, "", 0);
+	editorRowInsertChar(&E.row[E.cy], E.cx, c);
+	E.cx++;
+}
+
+void editorInsertNewline() {
+	if (E.cx == 0) editorInsertRow(E.cy, "", 0);
+	else {
+		erow *row = &E.row[E.cy];
+	        editorInsertRow(E.cy + 1, &row->chars[E.cx], row->size - E.cx);
+		row = &E.row[E.cy];
+		row->size = E.cx;
+		row->chars[row->size] = '\0';
+		editorUpdateRow(row);
+  	}
+	E.cy++;
+	E.cx = 0;
+}
+
+void editorDelChar() {
+	if (E.cy == E.numrows) return;
+	if (E.cx == 0 && E.cy == 0) return;
+
+	erow *row = &E.row[E.cy];
+	if (E.cx > 0) {
+		editorRowDelChar(row, E.cx - 1);
+		E.cx--;
+	} else {
+		E.cx = E.row[E.cy - 1].size;
+		editorRowAppendString(&E.row[E.cy - 1], row->chars, row->size);
+		editorDelRow(E.cy);
+		E.cy--;
+	}
 }
 
 /*** file i/o ***/
+char *editorRowsToString(int *buflen) {
+	int j, totlen = 0;
+	for (j = 0; j < E.numrows; j++) totlen += E.row[j].size + 1; // + 1 for newline char to each line
+	*buflen = totlen;
+
+	char *buf = malloc(totlen), *p = buf;
+	for (j = 0; j < E.numrows; j++) {
+		memcpy(p, E.row[j].chars, E.row[j].size);
+		p += E.row[j].size;
+		*p = '\n';
+		p++;
+	}
+
+	return buf;
+}
+
 void editorOpen(char *filename) { // reading the whole file in as input
 	free(E.filename);
 	E.filename = strdup(filename); 
@@ -222,10 +326,40 @@ void editorOpen(char *filename) { // reading the whole file in as input
 	ssize_t linelen;
 	while((linelen = getline(&line, &linecap, fp)) != -1) { // getline cuz we dk how much memory to allocate for each line
 		while (linelen > 0 && (line[linelen - 1] == '\n' || line[linelen - 1] == '\r')) linelen--; // stripping off cr & nl
-		editorAppendRow(line, linelen);	
+		editorInsertRow(E.numrows, line, linelen);	
 	}
 	free(line);
 	fclose(fp);
+	E.dirty = 0;
+}
+
+void editorSave() { // adv fn for later on, writing to a new temp file then renaming it to the actual file (overwrite) then carefully check for errors throughout
+	if (E.filename == NULL) {
+		E.filename = editorPrompt("Save as: %s (ESC to cancel)");
+		if (E.filename == NULL) {
+			editorSetStatusMessage("Save aborted");
+			return;
+		}
+	}
+
+	int len;
+	char *buf = editorRowsToString(&len);
+	
+	int fd = open(E.filename, O_RDWR | O_CREAT, 0644); // O_CREAT - create a new file if doesnt exist already, O_RDWR - opening it for reading & writing, 0644 - std perms usual for text files (chmod)
+	if (fd != -1) {
+		if (ftruncate(fd, len) != -1) { // instead of O_TRUNC as its safer, incase we put this in open() and then write() failed then all the data would be lost
+			if (write(fd, buf, len) == len) {
+				close(fd);
+				free(buf);
+				E.dirty = 0;
+				editorSetStatusMessage("%d bytes written to disk", len);
+				return;
+			}
+		}
+		close(fd);
+	}
+	free(buf);	
+	editorSetStatusMessage("Can't Save! I/O Errow: %s", strerror(errno));
 }
 
 /*** append buffer ***/
@@ -298,7 +432,7 @@ void editorDrawStatusBar(struct abuf *ab) { // status bar at the bottom
 	abAppend(ab, "\x1b[7m", 4); // switch to inverted colors. m - select graphic rendition (1 - bold, 4 - underscore, 5 - blink, 7 - inverted colors, default 0 - clears all attributes)
 	
 	char status[80], rstatus[80];
-	int len = snprintf(status, sizeof(status), "%.20s - %d lines", E.filename ? E.filename : "[No Name]", E.numrows);
+	int len = snprintf(status, sizeof(status), "%.20s - %d lines %s", E.filename ? E.filename : "[No Name]", E.numrows, E.dirty ? "(modified)" : " ");
 	int rlen = snprintf(rstatus, sizeof(rstatus), "%d/%d", E.cy + 1, E.numrows);
 	if (len > E.screencols) len = E.screencols;
 	abAppend(ab, status, len);
@@ -317,7 +451,7 @@ void editorDrawStatusBar(struct abuf *ab) { // status bar at the bottom
 	abAppend(ab, "\r\n", 2); // newline after the first status bar line
 }
 
-void editorDrawMessageBar(struct abuf *ab) {
+void editorDrawBar(struct abuf *ab) {
 	abAppend(ab, "\x1b[K", 3); // clearing the message bar
 	int msglen = strlen(E.statusmsg);
 	if (msglen > E.screencols) msglen = E.screencols;
@@ -340,7 +474,7 @@ void editorRefreshScreen() { // clearing the screen
 	
 	editorDrawRows(&ab);
 	editorDrawStatusBar(&ab);
-	editorDrawMessageBar(&ab);
+	editorDrawBar(&ab);
 
 	char buf[32];
 	snprintf(buf, sizeof(buf), "\x1b[%d;%dH", (E.cy - E.rowoff) + 1, (E.rx - E.coloff) + 1); // terminal uses 1-based indexing hence + 1. we can specify the exact po we want the cursor to move to now
@@ -361,6 +495,40 @@ void editorSetStatusMessage(const char *fmt, ...) { // variadic function - takes
 }
 
 /*** input ***/	
+char *editorPrompt(char *prompt) {
+	size_t bufsize = 128;
+	char *buf = malloc(bufsize);
+	size_t buflen = 0;
+	buf[0] = '\0';
+
+	while (1) {
+		editorSetStatusMessage(prompt, buf);
+		editorRefreshScreen();
+	
+		int c = editorReadKey();
+		if (c == DEL_KEY || c == CTRL_KEY('h') || c == BACKSPACE) {
+			if (buflen != 0) buf[--buflen] = '\0';
+		} else if (c == '\x1b') {
+			editorSetStatusMessage("");
+			free(buf);
+			return NULL;
+		} else if (c == '\r') {
+				if (buflen != 0) {
+					editorSetStatusMessage("");
+					return buf;
+				}
+		} else if (!iscntrl(c) && c < 128) {
+			if (buflen == bufsize - 1) {
+				bufsize *= 2;
+				buf = realloc(buf, bufsize);
+			}
+			buf[buflen++] = c;
+			buf[buflen] = '\0';
+		}
+	}
+}
+
+
 void editorMoveCursor(int key) { // alowing user to move the cursor using wasd
 	erow *row = (E.cy >= E.numrows) ? NULL : &E.row[E.cy]; // check whether cursor is on an actual line
 	
@@ -393,13 +561,26 @@ void editorMoveCursor(int key) { // alowing user to move the cursor using wasd
 }
 
 void editorProcessKeypress() { // mapping keypresses to editor operations
+	static int quit_times = SLIM_QUIT_TIMES;
+
 	int c = editorReadKey();
 	
 	switch (c) {
+		case '\r': // Enter key
+			editorInsertNewline();
+			break;
 		case CTRL_KEY('q'):
+			if (E.dirty && quit_times > 0) {
+				editorSetStatusMessage("WARNING!!! File has unsaved changes. Press Ctrl-q %d more times to quit.", quit_times);
+				quit_times--;
+				return;
+			}
 			write(STDOUT_FILENO, "\x1b[2J", 4);
      			write(STDOUT_FILENO, "\x1b[H", 3);
 			exit(0);
+			break;
+		case CTRL_KEY('s'):
+			editorSave();
 			break;
 		case PAGE_UP:
 		case PAGE_DOWN:
@@ -420,13 +601,27 @@ void editorProcessKeypress() { // mapping keypresses to editor operations
 		case END_KEY: // brings the cursor to the end of the current line
 			if (E.cy < E.numrows) E.cx = E.row[E.cy].size;
 			break;		
+		case BACKSPACE:
+		case CTRL_KEY('h'):
+		case DEL_KEY:
+			if (c == DEL_KEY) editorMoveCursor(ARROW_RIGHT);
+			editorDelChar();
+			break;
 		case ARROW_UP:
 		case ARROW_DOWN:
 		case ARROW_LEFT:
 		case ARROW_RIGHT:
 			editorMoveCursor(c);
 			break;
+		case CTRL_KEY('l'):
+		case '\x1b':
+			break;
+		default:
+			editorInsertChar(c); // any keypress aint mapped to any editor fn will be inserted directly into the text being edited
+			break;
 	}
+
+	quit_times = SLIM_QUIT_TIMES;
 }
 
 /*** init ***/
@@ -452,6 +647,7 @@ void initEditor() { // initializing all fields in E struct
 	E.numrows = 0;
 	E.row = NULL;
 	E.filename = NULL;
+	E.dirty = 0;
 	E.statusmsg[0] = '\0';
 	E.statusmsg_time = 0;
 
@@ -464,7 +660,7 @@ int main(int argc, char *argv[]) {
 	initEditor();
 	if (argc >= 2) editorOpen(argv[1]); // if user passed a filename as cmd line arg, we check it like this and pass it the filename. no arg - blank file
 		
-	editorSetStatusMessage("HELP: Ctrl-q = quit");
+	editorSetStatusMessage("HELP: Ctrl-s = Save | Ctrl-q = Quit");
 
 	while (1) {
 		editorRefreshScreen();
