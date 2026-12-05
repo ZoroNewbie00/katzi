@@ -18,7 +18,7 @@
 
 /*** defines ***/
 #define CTRL_KEY(k) ((k) & 0x1f) // strips upper 3 bits of char to 0 (emulating what Ctrl + wtv does)
-#define SLIM_VERSION "0.0.3"
+#define SLIM_VERSION "0.0.4"
 #define SLIM_TAB_STOP 8
 #define SLIM_QUIT_TIMES 3
 #define TILDE_COLOR "\x1b[38;2;99;102;241m" 
