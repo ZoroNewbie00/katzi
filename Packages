@@ -1,0 +1,13 @@
+Package: slim
+Version: 1.0.1
+Architecture: amd64
+Maintainer: ZoroNewbie00 <eshanhirdesh@gmail.com>
+Installed-Size: 35
+Filename: ./slim_1.0.1_amd64.deb
+Size: 13216
+MD5sum: eec4bf4448211c8ca3c86801528ef920
+SHA1: 342bc4f2e5ed4b29a182d411716f5c0a63dc7be1
+SHA256: a5bac0ef0a1c4abb5025bd72b33ff7bc21327b99fbf3fcbe10b9cfe050a855d3
+Priority: optional
+Description: A lightweight terminal text editor written in C
+
