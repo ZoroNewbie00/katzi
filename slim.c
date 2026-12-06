@@ -18,9 +18,12 @@
 
 /*** defines ***/
 #define CTRL_KEY(k) ((k) & 0x1f) // strips upper 3 bits of char to 0 (emulating what Ctrl + wtv does)
-#define SLIM_VERSION "0.0.5"
+#define SLIM_VERSION "0.0.6"
 #define SLIM_TAB_STOP 8
 #define SLIM_QUIT_TIMES 3
+#define HL_HIGHLIGHT_NUMBERS (1<<0)
+#define HL_HIGHLIGHT_STRINGS (1<<1)
+#define TILDE_COLOR "\x1b[38;2;99;102;241m" 
 #define TILDE_COLOR "\x1b[38;2;99;102;241m" 
 #define COLOR_RESET "\x1b[39m"
 
@@ -39,11 +42,23 @@ enum editorKey {
 
 enum editorHighlight {
 	HL_NORMAL = 0,
+	HL_STRING,
+	HL_COMMENT,
 	HL_NUMBER,
+	HL_KEYWORD1,
+	HL_KEYWORD2,
 	HL_MATCH
 };
 
 /*** data ***/
+struct editorSyntax { // syntax highlighting info for particular filetypes
+	char *filetype; // displayed to user in the status bar
+	char **filematch; // pattern of strings to match a filename against
+	char **keywords;
+	char *singleline_comment_start; // several lang have their own single-line comment pattern
+	int flag;
+};
+
 typedef struct erow { // editor row - data type to store row of text
 	int size;
 	int rsize; // size of the tab
@@ -63,8 +78,28 @@ struct editorConfig { // global struct to contain editors' state
 	int dirty; // if it has been modified since opening or saving the file
 	char statusmsg[80]; // to display messages to the user (prompting for input during a search)
 	time_t statusmsg_time; // to delete in a few seconds after displaying
+	struct editorSyntax *syntax;
 	struct termios og_raw;
 } E;
+
+/*** filetypes ***/
+char *C_HL_extensions[] = { ".c", ".h", ".cpp", NULL };
+char *C_HL_keywords[] = {
+	"switch", "if", "while", "for", "break", "continue", "return", "else",  "case", "typedef", "class",
+	"struct|", "union|", "static|", "enum|", "int|", "long|", "double|", "float|", "char|", "unsigned|", "signed|", "void|", NULL
+};
+
+struct editorSyntax HLDB [] = {
+	{
+		"c",
+		C_HL_extensions,
+		C_HL_keywords,
+		"//",
+		HL_HIGHLIGHT_NUMBERS | HL_HIGHLIGHT_STRINGS
+	},
+};
+
+#define HLDB_ENTRIES (sizeof(HLDB) / sizeof(HLDB[0]))
 
 /*** prototypes ***/
 void die(const char *s); 
@@ -189,17 +224,74 @@ void editorUpdateSyntax(erow *row) {
 	row->hl = realloc(row->hl, row->rsize);
 	memset(row->hl, HL_NORMAL, row->rsize);
 
-	int i = 0, prev_sep = 1;
+	if (E.syntax == NULL) return;
+
+	char **keywords = E.syntax->keywords;
+
+	char *scs = E.syntax->singleline_comment_start;
+	int scs_len = scs ? strlen(scs) : 0;
+
+	int i = 0, prev_sep = 1, in_string = 0;
 	while (i < row->rsize) {
 		char c = row->render[i];
 		unsigned char prev_hl = (i > 0) ? row->hl[i - 1] : HL_NORMAL;
+		
+	if (scs_len && !in_string) {
+		if (!strncmp(&row->render[i], scs, scs_len)) {
+			memset(&row->hl[i], HL_COMMENT, row->size - i);
+			break;
+		}
+	}
 
-		if ((isdigit(c) && (prev_sep || prev_hl == HL_NUMBER)) || (c == '.' && prev_hl == HL_NUMBER)) { 
-			row->hl[i] = HL_NUMBER;
+	if (E.syntax->flag & HL_HIGHLIGHT_STRINGS) {
+		if (in_string) {
+			row->hl[i] = HL_STRING;
+			if (c == '\\' && i + 1 < row->size) {
+				row->hl[i + 1] = HL_STRING;
+				i += 2;
+				continue;
+			}
+			if (c == in_string) in_string = 0;
 			i++;
+			prev_sep = 1;
+			continue;
+		} else {
+			if (c == '"' || c == '\'') {
+			  	in_string = c;
+		  		row->hl[i] = HL_STRING;
+		 		i++;
+ 				continue;
+			}
+		}
+	}
+
+		
+		if (E.syntax->flag & HL_HIGHLIGHT_NUMBERS) {
+			if ((isdigit(c) && (prev_sep || prev_hl == HL_NUMBER)) || (c == '.' && prev_hl == HL_NUMBER)) { 
+				row->hl[i] = HL_NUMBER;
+				i++;
+				prev_sep = 0;
+				continue;
+			}
+		}
+
+	if (prev_sep) {
+		int j;
+		for (j = 0; keywords[j]; j++) {
+			int klen = strlen(keywords[j]);
+			int kw2 = keywords[j][klen - 1] == '|';
+			if (kw2) klen--;
+			if (!strncmp(&row->render[i], keywords[j], klen) && is_separator(row->render[i + klen])) {
+	  			memset(&row->hl[i], kw2 ? HL_KEYWORD2 : HL_KEYWORD1, klen);
+	  			i += klen;
+	  			break;
+			}
+		}
+		if (keywords[j] != NULL) {
 			prev_sep = 0;
 			continue;
 		}
+	}
 
 		prev_sep = is_separator(c);
 		i++;	
@@ -208,9 +300,37 @@ void editorUpdateSyntax(erow *row) {
 
 int editorSyntaxToColor(int hl) {
 	switch (hl) {
-		case HL_NUMBER: return 31;
-		case HL_MATCH: return 34;
-		default: return 37;
+		case HL_STRING: return 35; // magenta - string
+		case HL_COMMENT: return 36; // cyan - comments
+		case HL_NUMBER: return 31; // red - number
+		case HL_MATCH: return 34; // blue - find
+		case HL_KEYWORD1: return 33; // yellow
+		case HL_KEYWORD2: return 32; // green
+		default: return 37; // white - rest
+	}
+}
+
+void editorSelectSyntaxHighlight() {
+	E.syntax = NULL;
+	if (E.filename == NULL) return;
+
+	char *ext = strrchr(E.filename, '.');
+
+	for (unsigned int j = 0; j < HLDB_ENTRIES; j++) {
+		struct editorSyntax *s = &HLDB[j];
+		unsigned int i = 0;
+		while (s->filematch[i]) {
+			int is_ext = (s->filematch[i][0] == '.');
+			if ((is_ext && ext && !strcmp(ext, s->filematch[i])) || (!is_ext && strstr(E.filename, s->filematch[i]))) {
+				E.syntax = s;
+
+				int filerow;
+				for (filerow = 0; filerow < E.numrows; filerow++) editorUpdateSyntax(&E.row[filerow]); // to rehighlight the entire file after setting E.syntax
+
+				return;
+			}
+			i++;
+		}
 	}
 }
 
@@ -376,7 +496,9 @@ char *editorRowsToString(int *buflen) {
 void editorOpen(char *filename) { // reading the whole file in as input
 	free(E.filename);
 	E.filename = strdup(filename); 
-	
+
+	editorSelectSyntaxHighlight();
+
 	FILE *fp = fopen(filename, "r");
 	if (!fp) die("fopen");
 
@@ -399,6 +521,7 @@ void editorSave() { // adv fn for later on, writing to a new temp file then rena
 			editorSetStatusMessage("Save aborted");
 			return;
 		}
+		editorSelectSyntaxHighlight();
 	}
 
 	int len;
@@ -574,7 +697,7 @@ void editorDrawStatusBar(struct abuf *ab) { // status bar at the bottom
 	
 	char status[80], rstatus[80];
 	int len = snprintf(status, sizeof(status), "%.20s - %d lines %s", E.filename ? E.filename : "[No Name]", E.numrows, E.dirty ? "(modified)" : " ");
-	int rlen = snprintf(rstatus, sizeof(rstatus), "%d/%d", E.cy + 1, E.numrows);
+	int rlen = snprintf(rstatus, sizeof(rstatus), "%s | %d/%d", E.syntax ? E.syntax->filetype : "no ft", E.cy + 1, E.numrows);
 	if (len > E.screencols) len = E.screencols;
 	abAppend(ab, status, len);
 
@@ -798,6 +921,7 @@ void initEditor() { // initializing all fields in E struct
 	E.dirty = 0;
 	E.statusmsg[0] = '\0';
 	E.statusmsg_time = 0;
+	E.syntax = NULL;
 
 	if (getWindowSize(&E.screenrows, &E.screencols) == -1) die("getWindowSize");
 	E.screenrows -= 2; // to not draw a line of text at the bottom of the screen (making room for the status bar)
