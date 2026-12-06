@@ -1,1 +1,8 @@
+# Compiled binary
 slim
+
+# Debian packaging artifacts
+slim-pkg/
+*.deb
+
+project ref/
