@@ -1,13 +1,13 @@
 Package: slim-editor
-Version: 1.0.2
+Version: 1.0.3
 Architecture: amd64
 Maintainer: ZoroNewbie00 <eshanhirdesh@gmail.com>
 Installed-Size: 35
-Filename: ./slim-editor_1.0.2_amd64.deb
-Size: 13226
-MD5sum: 80e1176872d0ff41222d4c40a57d9e79
-SHA1: 9ab00625d91b79615310bc0dc9c3ed4f318caff6
-SHA256: 681e5b9013c7dbd6f493dc411e6d8f773624e3b045aaad9d97778bc9a1a8dc3b
+Filename: ./slim-editor_1.0.3_amd64.deb
+Size: 13222
+MD5sum: 6cdc6c460af282d68081aecc6e57fd05
+SHA1: fc5a29869d7ff39b0c2ab8eb206df36ea5f6af2d
+SHA256: 158a0266a9f54e06cb5a28cdde6c13c9ea72e3cf0e34cfdc2ae605a53baa55b8
 Priority: optional
 Description: A lightweight terminal text editor written in C
 
