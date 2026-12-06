@@ -5,4 +5,4 @@ slim
 slim-pkg/
 *.deb
 
-project ref/
+project ref
