@@ -31,12 +31,12 @@ jobs:
       - name: Build .deb package
         env:
           VERSION: ${{ steps.ver.outputs.VERSION }}
-        run: nfpm pkg --packager deb --target slim_${VERSION}_amd64.deb
+        run: nfpm pkg --packager deb --target slim-editor_${VERSION}_amd64.deb
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: slim_${{ steps.ver.outputs.VERSION }}_amd64.deb
+          files: slim-editor_${{ steps.ver.outputs.VERSION }}_amd64.deb
 
       - name: Build and sign APT repository
         env:
@@ -44,7 +44,7 @@ jobs:
         run: |
           echo "$GPG_PRIVATE_KEY" | gpg --batch --import
           mkdir -p apt-repo
-          cp slim_${{ steps.ver.outputs.VERSION }}_amd64.deb apt-repo/
+          cp slim-editor_${{ steps.ver.outputs.VERSION }}_amd64.deb apt-repo/
           cd apt-repo
           gpg --armor --export > KEY.gpg
           dpkg-scanpackages --multiversion . > Packages
