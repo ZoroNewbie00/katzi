@@ -2,8 +2,8 @@ name: "slim"
 arch: "amd64"
 platform: "linux"
 version: "${VERSION}"
-maintainer: "ZoroNewbie00 eshanhirdesh@gmail.com"
+maintainer: "ZoroNewbie00 <eshanhirdesh@gmail.com>"
 description: "A lightweight terminal text editor written in C"
 contents:
-- src: ./slim
+  - src: ./slim
     dst: /usr/bin/slim
