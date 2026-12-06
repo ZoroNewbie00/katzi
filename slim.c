@@ -18,7 +18,7 @@
 
 /*** defines ***/
 #define CTRL_KEY(k) ((k) & 0x1f) // strips upper 3 bits of char to 0 (emulating what Ctrl + wtv does)
-#define SLIM_VERSION "0.0.4"
+#define SLIM_VERSION "0.0.5"
 #define SLIM_TAB_STOP 8
 #define SLIM_QUIT_TIMES 3
 #define TILDE_COLOR "\x1b[38;2;99;102;241m" 
@@ -37,12 +37,19 @@ enum editorKey {
 	BACKSPACE = 127 
 };
 
+enum editorHighlight {
+	HL_NORMAL = 0,
+	HL_NUMBER,
+	HL_MATCH
+};
+
 /*** data ***/
 typedef struct erow { // editor row - data type to store row of text
 	int size;
 	int rsize; // size of the tab
 	char *chars;
 	char *render; // using it for tabs now
+	unsigned char *hl;
 } erow;
 
 struct editorConfig { // global struct to contain editors' state
@@ -173,6 +180,40 @@ int getWindowSize(int *rows, int *cols) {
 	}
 }
 
+/*** syntax highlighting ***/
+int is_separator(int c) {
+	return isspace(c) || c == '\0' || strchr(",.()+-/*=~%<>[];", c) != NULL;
+}	
+
+void editorUpdateSyntax(erow *row) {
+	row->hl = realloc(row->hl, row->rsize);
+	memset(row->hl, HL_NORMAL, row->rsize);
+
+	int i = 0, prev_sep = 1;
+	while (i < row->rsize) {
+		char c = row->render[i];
+		unsigned char prev_hl = (i > 0) ? row->hl[i - 1] : HL_NORMAL;
+
+		if ((isdigit(c) && (prev_sep || prev_hl == HL_NUMBER)) || (c == '.' && prev_hl == HL_NUMBER)) { 
+			row->hl[i] = HL_NUMBER;
+			i++;
+			prev_sep = 0;
+			continue;
+		}
+
+		prev_sep = is_separator(c);
+		i++;	
+	}
+}
+
+int editorSyntaxToColor(int hl) {
+	switch (hl) {
+		case HL_NUMBER: return 31;
+		case HL_MATCH: return 34;
+		default: return 37;
+	}
+}
+
 /*** row operations ***/
 int editorRowCxToRx(erow *row, int cx) {
 	int rx = 0; // just to the left of the next tab stop
@@ -214,6 +255,8 @@ void editorUpdateRow(erow *row) {
 	}
 	row->render[idx] = '\0';
 	row->rsize = idx;
+
+	editorUpdateSyntax(row);
 }
 void editorInsertRow(int at, char *s, size_t len){
 	if (at < 0 || at > E.numrows) return;
@@ -228,6 +271,7 @@ void editorInsertRow(int at, char *s, size_t len){
 
 	E.row[at].rsize = 0;
 	E.row[at].render = NULL;
+	E.row[at].hl = NULL;
 	editorUpdateRow(&E.row[at]);
 
 	E.numrows++;
@@ -237,6 +281,7 @@ void editorInsertRow(int at, char *s, size_t len){
 void editorFreeRow(erow *row) {
 	free(row->render);
 	free(row->chars);
+	free(row->hl);
 }
 
 void editorDelRow(int at) {
@@ -378,7 +423,14 @@ void editorSave() { // adv fn for later on, writing to a new temp file then rena
 
 /*** find ***/ 
 void editorFindCallback(char *query, int key) {
-	static int last_match = -1, direction = 1;
+	static int last_match = -1, direction = 1, saved_hl_line;
+	static char *saved_hl = NULL;
+
+	if (saved_hl) {
+		memcpy(E.row[saved_hl_line].hl, saved_hl, E.row[saved_hl_line].rsize);
+		free(saved_hl);
+		saved_hl = NULL;
+}
 
 	if (key == '\r' || key == '\x1b') {
 		last_match = -1;
@@ -405,6 +457,11 @@ void editorFindCallback(char *query, int key) {
 			E.cy = curr;
 			E.cx = editorRowRxToCx(row, match - row->render);
 			E.rowoff = E.numrows;
+
+			saved_hl_line = curr;
+			saved_hl = malloc(row->rsize);
+			memcpy(saved_hl, row->hl, row->rsize);	
+			memset(&row->hl[match - row->render], HL_MATCH, strlen(query));		
 			break;
 		}
 	}
@@ -484,9 +541,29 @@ void editorDrawRows(abuf *ab) { // drawing a column of tildes like vim
 			int len = E.row[filerow].rsize - E.coloff;
 			if (len < 0) len = 0;
 			if (len > E.screencols) len = E.screencols;
-			abAppend(ab, &E.row[filerow].render[E.coloff], len);
-		}
-
+			char *c = &E.row[filerow].render[E.coloff];
+			unsigned char *hl = &E.row[filerow].hl[E.coloff];
+			int curr_color = -1;
+			for (int j = 0; j < len; j++) {
+				if (hl[j] == HL_NORMAL) {
+					if (curr_color != -1) {
+						abAppend(ab, "\x1b[39m", 5);
+						curr_color = -1;
+					}
+					abAppend(ab, &c[j], 1);
+				} else {
+					int color = editorSyntaxToColor(hl[j]);
+					if (color != curr_color) {
+						curr_color = color;
+						char buf[16];
+						int clen = snprintf(buf, sizeof(buf), "\x1b[%dm", color);
+						abAppend(ab, buf, clen);
+					}
+					abAppend(ab, &c[j], 1);
+				}
+			}
+			abAppend(ab, "\x1b[39m", 5);
+		}					
 		abAppend(ab, "\x1b[K", 3); //  K - erase in line default 0: erases right of the cursor line, 1: erases left of the cursor line, 2: erases the whole line
 		abAppend(ab, "\r\n", 2); 
 	}
@@ -621,11 +698,11 @@ void editorMoveCursor(int key) { // alowing user to move the cursor using wasd
 		case ARROW_DOWN:
 			if(E.cy < E.numrows) E.cy++;
 			break;
+	}
 
 	row = (E.cy >= E.numrows) ? NULL : &E.row[E.cy]; // set row again cuz can point to a different line
 	int rowlen = row ? row->size : 0; // snapping cursor to eof
 	if (E.cx > rowlen) E.cx = rowlen;	
-  }
 }
 
 void editorProcessKeypress() { // mapping keypresses to editor operations
