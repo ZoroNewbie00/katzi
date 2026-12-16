@@ -671,6 +671,273 @@ void abFree(abuf *ab) {
 	free(ab->b); // destructor 
 }
 
+/*** markdown preview ***/
+static int md_on = 0;   // preview mode active?
+static int md_off = 0;  // first visible preview line
+static int md_total = 0; // no of lines the preview takes up, so we know where to stop scrolling
+
+typedef struct { // everything the renderer has to remember while drawing
+	abuf *out;          // screen buffer
+	int line, col;      // current preview line / visible column
+	int width, indent;  // wrap width, hanging indent for wrapped lines
+	const char *base;   // style of the whole block (heading, quote...)
+	int quote;          // draw a quote bar on wrapped lines
+} mdctx;
+
+int mdIsMarkdown() { // preview only makes sense for readme type files
+	if (!E.filename) return 0;
+	char *ext = strrchr(E.filename, '.'); // strrchr finds the LAST dot, so notes.v2.md works too
+	return ext && (!strcmp(ext, ".md") || !strcmp(ext, ".markdown"));
+}
+
+static int mdVisible(mdctx *m) { // is the line we're on inside the screen window?
+	return m->line >= md_off && m->line < md_off + E.screenrows;
+}
+
+static void mdPut(mdctx *m, const char *s, int len) { // only keep on-screen lines
+	if (mdVisible(m)) abAppend(m->out, s, len);
+}
+
+static void mdStr(mdctx *m, const char *s) { mdPut(m, s, strlen(s)); } // shortcut so we dont count the length by hand
+
+static void mdEndLine(mdctx *m) { // reset colors (0m), clear the rest of the line (K), go to the next one
+	mdStr(m, "\x1b[0m\x1b[K\r\n");
+	m->line++;
+	m->col = 0;
+}
+
+static void mdWrap(mdctx *m) { // line too long, continue on the next one with the same indent
+	mdEndLine(m);
+	int i = 0;
+	if (m->quote) { mdStr(m, "\x1b[90m│ \x1b[0m"); i = 2; }
+	for (; i < m->indent && i < m->width - 1; i++) { mdStr(m, " "); m->col++; }
+	if (m->quote) m->col += 2;
+}
+
+// print one character (may be multi-byte UTF-8, counted as one column)
+static void mdChar(mdctx *m, const char *s, int len) {
+	if (m->col >= m->width) mdWrap(m);
+	if ((unsigned char)*s < 32 || *s == 127) s = " ", len = 1; // never leak control bytes
+	mdPut(m, s, len);
+	m->col++;
+}
+
+static int mdCharLen(const char *s) { // UTF-8 extra bytes look like 10xxxxxx, so count them as part of this char
+	int n = 1;
+	while (((unsigned char)s[n] & 0xC0) == 0x80) n++;
+	return n;
+}
+
+static void mdText(mdctx *m, const char *s) { // plain text, no inline parsing
+	for (int n; *s; s += n) {
+		n = mdCharLen(s);
+		mdChar(m, s, n);
+	}
+}
+
+static void mdStyle(mdctx *m, int bold, int ital, int strike) { // wipe all styles then turn on only the active ones (1 bold, 3 italic, 9 strikethrough)
+	mdStr(m, "\x1b[0m");
+	mdStr(m, m->base);
+	if (bold) mdStr(m, "\x1b[1m");
+	if (ital) mdStr(m, "\x1b[3m");
+	if (strike) mdStr(m, "\x1b[9m");
+}
+
+// bold, italic, strikethrough, `code`, [links](url), ![images](url)
+static void mdInline(mdctx *m, const char *s) {
+	int bold = 0, ital = 0, strike = 0; // each marker we meet flips one of these on/off
+	const char *start = s;
+	mdStyle(m, 0, 0, 0);
+
+	while (*s) { // walking the line, markers get eaten and everything else gets printed
+		if (*s == '\\' && s[1] && ispunct((unsigned char)s[1])) { // escapes
+			mdChar(m, s + 1, 1);
+			s += 2;
+			continue;
+		}
+		if (*s == '`') { // inline code: nothing inside it is treated as markdown
+			const char *end = strchr(s + 1, '`');
+			if (end) {
+				mdStr(m, "\x1b[38;5;215m\x1b[48;5;236m");
+				for (s++; s < end; s += mdCharLen(s)) mdChar(m, s, mdCharLen(s));
+				s++;
+				mdStyle(m, bold, ital, strike);
+				continue;
+			}
+		}
+		if (!strncmp(s, "**", 2) || !strncmp(s, "__", 2) || !strncmp(s, "~~", 2)) { // two char markers have to be checked before the single * and _
+			char mark[3] = { s[0], s[1], '\0' };
+			int *flag = (*s == '~') ? &strike : &bold;
+			if (*flag || strstr(s + 2, mark)) { // only if it has a partner
+				*flag = !*flag;
+				mdStyle(m, bold, ital, strike);
+				s += 2;
+				continue;
+			}
+		}
+		if (*s == '*' || *s == '_') {
+			// leave snake_case and "a * b" alone
+			int inword = *s == '_' && s > start && isalnum((unsigned char)s[-1]) && isalnum((unsigned char)s[1]);
+			int opens = !ital && s[1] && s[1] != *s && !isspace((unsigned char)s[1]) && strchr(s + 1, *s);
+			int closes = ital && s > start && !isspace((unsigned char)s[-1]);
+			if (!inword && (opens || closes)) {
+				ital = !ital;
+				mdStyle(m, bold, ital, strike);
+				s++;
+				continue;
+			}
+		}
+		if (*s == '[' || (*s == '!' && s[1] == '[')) { // [text](url), a ! in front means its an image
+			int img = *s == '!';
+			const char *text = s + img + 1;
+			const char *mid = strstr(text, "](");
+			const char *end = mid ? strchr(mid + 2, ')') : NULL;
+			if (end) {
+				mdStr(m, "\x1b[4m\x1b[38;5;75m");
+				if (img) mdText(m, "image: ");
+				for (const char *p = text; p < mid; p += mdCharLen(p))
+					if (!strchr("[]!", *p)) mdChar(m, p, mdCharLen(p));
+				mdStyle(m, bold, ital, strike);
+				if (!img && mid[2] != '(') { // show where the link goes
+					mdStr(m, "\x1b[90m");
+					mdText(m, " (");
+					for (const char *p = mid + 2; p < end; p += mdCharLen(p)) mdChar(m, p, mdCharLen(p));
+					mdText(m, ")");
+					mdStyle(m, bold, ital, strike);
+				}
+				s = end + 1;
+				continue;
+			}
+		}
+		int n = mdCharLen(s);
+		mdChar(m, s, n);
+		s += n;
+	}
+}
+
+static int mdIsRule(const char *s) { // --- *** ___
+	char c = *s;
+	int n = 0;
+	if (c != '-' && c != '*' && c != '_') return 0;
+	for (; *s; s++) {
+		if (*s == c) n++;
+		else if (*s != ' ') return 0;
+	}
+	return n >= 3;
+}
+
+static void mdFill(mdctx *m, const char *ch, int n) { // repeat a char across the line (for underlines and rules)
+	while (n-- > 0 && m->col < m->width) mdChar(m, ch, strlen(ch));
+}
+
+static void mdRender(mdctx *m) { // goes through the file line by line and picks the style from how it starts
+	int code = 0; // inside a ``` block?
+	for (int i = 0; i < E.numrows; i++) {
+		char *s = E.row[i].render;
+		int sp = 0;
+		while (s[sp] == ' ') sp++; // counting leading spaces, needed for nested lists
+		char *t = s + sp; // line without indentation
+
+		m->base = ""; m->indent = 0; m->quote = 0;
+
+		if (!strncmp(t, "```", 3) || !strncmp(t, "~~~", 3)) { // ``` opens or closes a code block
+			code = !code;
+			mdStr(m, "\x1b[90m");
+			mdText(m, code ? "┌─ " : "└─");
+			if (code) mdText(m, t + 3);
+		} else if (code) { // inside a code block print it exactly as typed
+			mdStr(m, "\x1b[90m");
+			mdText(m, "│ ");
+			m->indent = 2;
+			mdStr(m, "\x1b[0m\x1b[38;5;150m");
+			mdText(m, s);
+		} else if (*t == '#') { // headings, more # = smaller heading
+			int lvl = 0;
+			while (t[lvl] == '#') lvl++;
+			if (lvl <= 6 && (t[lvl] == ' ' || !t[lvl])) {
+				const char *colors[] = { "\x1b[1;38;5;141m", "\x1b[1;38;5;75m", "\x1b[1;38;5;80m" };
+				m->base = colors[lvl > 3 ? 2 : lvl - 1];
+				mdInline(m, t + lvl + (t[lvl] == ' '));
+				if (lvl <= 2) { // underline H1 and H2
+					mdEndLine(m);
+					mdStr(m, "\x1b[90m");
+					mdFill(m, lvl == 1 ? "═" : "─", m->width);
+				}
+			} else mdInline(m, s);
+		} else if (mdIsRule(t)) { // has to come before lists, or * * * looks like a bullet
+			mdStr(m, "\x1b[90m");
+			mdFill(m, "─", m->width);
+		} else if (*t == '>') { // block quote
+			t++;
+			if (*t == ' ') t++;
+			mdStr(m, "\x1b[90m");
+			mdText(m, "│ ");
+			m->quote = 1;
+			m->base = "\x1b[3;38;5;250m";
+			mdInline(m, t);
+		} else if (strchr("-*+", *t) && *t && t[1] == ' ') { // bullet and task lists
+			for (int k = 0; k < sp; k++) mdChar(m, " ", 1);
+			t += 2;
+			const char *bullet = "• ";
+			if (!strncmp(t, "[ ] ", 4)) bullet = "☐ ", t += 4;
+			else if (!strncmp(t, "[x] ", 4) || !strncmp(t, "[X] ", 4)) bullet = "☑ ", t += 4;
+			mdStr(m, "\x1b[33m");
+			mdText(m, bullet);
+			m->indent = sp + 2;
+			mdInline(m, t);
+		} else { // normal text or a numbered list
+			int d = 0;
+			while (isdigit((unsigned char)t[d])) d++;
+			if (d && t[d] == '.' && t[d + 1] == ' ') m->indent = sp + d + 2; // numbered list
+			mdInline(m, s);
+		}
+		mdEndLine(m);
+	}
+}
+
+void mdDrawRows(abuf *ab) { // the preview version of editorDrawRows()
+	mdctx m = { ab, 0, 0, E.screencols, 0, "", 0 };
+
+	// first pass draws nothing, just counts lines so scrolling can be clamped
+	int want = md_off;
+	md_off = 1 << 30;
+	mdRender(&m);
+	md_total = m.line;
+	md_off = want;
+	if (md_off > md_total - E.screenrows) md_off = md_total - E.screenrows;
+	if (md_off < 0) md_off = 0;
+
+	m.line = 0; m.col = 0;
+	mdRender(&m);
+	int used = md_total - md_off;
+	for (int r = used < 0 ? 0 : used; r < E.screenrows; r++) abAppend(ab, "\x1b[K\r\n", 5); // blank out whatever is left of the screen
+}
+
+// returns 1 if the key was consumed by preview mode
+int mdHandleKey(int c) {
+	if (c == CTRL_KEY('p')) {
+		if (!md_on && !mdIsMarkdown()) {
+			editorSetStatusMessage("Preview works only on .md files");
+			return 1;
+		}
+		md_on = !md_on;
+		md_off = 0; // always start from the top
+		editorSetStatusMessage(md_on ? "PREVIEW | arrows/PgUp/PgDn scroll | Ctrl-p = edit" : "");
+		return 1;
+	}
+	if (!md_on) return 0; // not previewing, let the editor handle the key as usual
+	if (c == CTRL_KEY('q') || c == CTRL_KEY('s')) return 0; // still quit / save
+
+	if (c == ARROW_UP) md_off--;
+	else if (c == ARROW_DOWN) md_off++;
+	else if (c == PAGE_UP) md_off -= E.screenrows;
+	else if (c == PAGE_DOWN) md_off += E.screenrows;
+	else if (c == HOME_KEY) md_off = 0;
+	else if (c == END_KEY) md_off = md_total;
+	else if (c == '\x1b') md_on = 0;
+	return 1; // swallow everything else: preview is read-only
+}
+
 /*** output ***/
 void editorScroll() {
 	E.rx = 0;
@@ -751,7 +1018,7 @@ void editorDrawStatusBar(struct abuf *ab) { // status bar at the bottom
 	
 	char status[80], rstatus[80];
 	int len = snprintf(status, sizeof(status), "%.20s - %d lines %s", E.filename ? E.filename : "[No Name]", E.numrows, E.dirty ? "(modified)" : " ");
-	int rlen = snprintf(rstatus, sizeof(rstatus), "%s | %d/%d", E.syntax ? E.syntax->filetype : "no ft", E.cy + 1, E.numrows);
+	int rlen = snprintf(rstatus, sizeof(rstatus), "%s%s | %d/%d", mdIsMarkdown() ? "Ctrl-p = preview | " : "", md_on ? "preview" : E.syntax ? E.syntax->filetype : "no ft", E.cy + 1, E.numrows);
 	if (len > E.screencols) len = E.screencols;
 	abAppend(ab, status, len);
 
@@ -782,7 +1049,7 @@ void editorRefreshScreen() { // clearing the screen
 	write(STDOUT_FILENO, "\x1b[H", 3); // repositioning to top-left corner to draw the editor interface. H - cursor position, 2 arg: row no & col no(centre for 80x24 will be <esc>[12;40H).
 	write(STDOUT_FILENO, "\x1b[H", 3); 
 	editorDrawRows(); */
-	editorScroll();
+	if (!md_on) editorScroll();
 
 	abuf ab = ABUF_INIT;
 
@@ -790,16 +1057,18 @@ void editorRefreshScreen() { // clearing the screen
 	// abAppend(&ab, "\x1b[2J", 4); opting to clear each line as we redraw them
         abAppend(&ab, "\x1b[H", 3);		
 	
-	editorDrawRows(&ab);
+	if (md_on) mdDrawRows(&ab); // preview mode draws the formatted markdown
+	else editorDrawRows(&ab);
 	editorDrawStatusBar(&ab);
 	editorDrawBar(&ab);
 
-	char buf[32];
-	snprintf(buf, sizeof(buf), "\x1b[%d;%dH", (E.cy - E.rowoff) + 1, (E.rx - E.coloff) + 1); // terminal uses 1-based indexing hence + 1. we can specify the exact po we want the cursor to move to now
-	abAppend(&ab, buf, strlen(buf));
+	if (!md_on) { // no cursor in preview since we cant type there
+		char buf[32];
+		snprintf(buf, sizeof(buf), "\x1b[%d;%dH", (E.cy - E.rowoff) + 1, (E.rx - E.coloff) + 1); // terminal uses 1-based indexing hence + 1
+		abAppend(&ab, buf, strlen(buf));
+		abAppend(&ab, "\x1b[?25h", 6); // h - set mode, l - reset mode
+	}
 
-	abAppend(&ab, "\x1b[?25h", 6); // h - set mode, l - reset mode
-	
 	write(STDOUT_FILENO, ab.b, ab.len);
 	abFree(&ab);
 }
@@ -886,7 +1155,8 @@ void editorProcessKeypress() { // mapping keypresses to editor operations
 	static int quit_times = SLIM_QUIT_TIMES;
 
 	int c = editorReadKey();
-	
+	if (mdHandleKey(c)) return;
+
 	switch (c) {
 		case '\r': // Enter key
 			editorInsertNewline();
@@ -986,7 +1256,7 @@ int main(int argc, char *argv[]) {
 	initEditor();
 	if (argc >= 2) editorOpen(argv[1]); // if user passed a filename as cmd line arg, we check it like this and pass it the filename. no arg - blank file
 		
-	editorSetStatusMessage("HELP: Ctrl-s = Save | Ctrl-q = Quit | Ctrl-f = Find");
+	editorSetStatusMessage("HELP: Ctrl-s = Save | Ctrl-q = Quit | Ctrl-f = Find%s", mdIsMarkdown() ? " | Ctrl-p = Preview" : "");
 
 	while (1) {
 		editorRefreshScreen();
