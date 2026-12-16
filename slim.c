@@ -24,7 +24,6 @@
 #define HL_HIGHLIGHT_NUMBERS (1<<0)
 #define HL_HIGHLIGHT_STRINGS (1<<1)
 #define TILDE_COLOR "\x1b[38;2;99;102;241m" 
-#define TILDE_COLOR "\x1b[38;2;99;102;241m" 
 #define COLOR_RESET "\x1b[39m"
 
 enum editorKey {
@@ -177,7 +176,7 @@ int editorReadKey() { // low-level keypress read
 					case 'H': return HOME_KEY;	  
 				}
 			}
-		} else if (seq[0] == '0') {
+		} else if (seq[0] == 'O') {
 			switch (seq[1]) {
 				case 'F': return END_KEY;
 				case 'H': return HOME_KEY;
@@ -410,7 +409,7 @@ void editorUpdateRow(erow *row) {
 	for (j = 0; j < row->size; j++) {
 		if (row->chars[j] == '\t') {
 			row->render[idx++] = ' ';
-			while (idx % 8 != 0) row->render[idx++] = ' '; // appending until getting a tab stop
+			while (idx % SLIM_TAB_STOP != 0) row->render[idx++] = ' '; // appending until getting a tab stop
 		} else row->render[idx++] = row->chars[j];		
 	}
 	row->render[idx] = '\0';
@@ -586,7 +585,7 @@ void editorSave() { // adv fn for later on, writing to a new temp file then rena
 		close(fd);
 	}
 	free(buf);	
-	editorSetStatusMessage("Can't Save! I/O Errow: %s", strerror(errno));
+	editorSetStatusMessage("Can't Save! I/O Error: %s", strerror(errno));
 }
 
 /*** find ***/ 
@@ -987,7 +986,7 @@ int main(int argc, char *argv[]) {
 	initEditor();
 	if (argc >= 2) editorOpen(argv[1]); // if user passed a filename as cmd line arg, we check it like this and pass it the filename. no arg - blank file
 		
-	editorSetStatusMessage("HELP: Ctrl-s = Save | Ctrl-q = Quit | Ctrl-f = find");
+	editorSetStatusMessage("HELP: Ctrl-s = Save | Ctrl-q = Quit | Ctrl-f = Find");
 
 	while (1) {
 		editorRefreshScreen();
