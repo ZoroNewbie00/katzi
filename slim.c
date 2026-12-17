@@ -18,13 +18,14 @@
 
 /*** defines ***/
 #define CTRL_KEY(k) ((k) & 0x1f) // strips upper 3 bits of char to 0 (emulating what Ctrl + wtv does)
-#define SLIM_VERSION "1.0.5"
+#define SLIM_VERSION "1.0.6"
 #define SLIM_TAB_STOP 8
 #define SLIM_QUIT_TIMES 3
 #define HL_HIGHLIGHT_NUMBERS (1<<0)
 #define HL_HIGHLIGHT_STRINGS (1<<1)
 #define TILDE_COLOR "\x1b[38;2;99;102;241m" 
 #define COLOR_RESET "\x1b[39m"
+#define MD_MAX_COLS 16
 
 enum editorKey {
 	ARROW_LEFT = 1000,
@@ -830,6 +831,113 @@ static void mdFill(mdctx *m, const char *ch, int n) { // repeat a char across th
 	while (n-- > 0 && m->col < m->width) mdChar(m, ch, strlen(ch));
 }
 
+static int mdIsTableRow(const char *s) {
+	return *s == '|' && strchr(s + 1, '|') != NULL;
+}
+
+static int mdIsTableSep(const char *s) {
+	if (!mdIsTableRow(s)) return 0;
+	int dashes = 0;
+	for (; *s; s++) {
+		if (*s == '-') dashes++;
+		else if (*s != '|' && *s != ':' && *s != ' ') return 0;
+	}
+	return dashes >= 3;
+}
+
+static int mdSplitCells(const char *s, char cells[MD_MAX_COLS][256]) {
+	int n = 0;
+	if (*s == '|') s++;
+	while (*s && n < MD_MAX_COLS) {
+		const char *bar = strchr(s, '|');
+		if (!bar) break;
+		const char *a = s, *b = bar;
+		while (a < b && *a == ' ') a++;
+		while (b > a && b[-1] == ' ') b--;
+		int len = (int)(b - a);
+		if (len > 255) len = 255;
+		memcpy(cells[n], a, len);
+		cells[n][len] = '\0';
+		n++;
+		s = bar + 1;
+	}
+	return n;
+}
+
+static int mdPlainLen(const char *s) { // visible width after stripping inline markers
+	int len = 0;
+	while (*s) {
+		if (*s == '\\' && s[1] && ispunct((unsigned char)s[1])) { len++; s += 2; continue; }
+		if (*s == '`' && strchr(s + 1, '`')) { s++; continue; }
+		if (!strncmp(s, "**", 2) || !strncmp(s, "__", 2) || !strncmp(s, "~~", 2)) { s += 2; continue; }
+		len++;
+		s += mdCharLen(s);
+	}
+	return len;
+}
+
+static void mdTableBorder(mdctx *m, int ncols, int *colw, const char *l, const char *mid, const char *r) {
+	mdStr(m, "\x1b[90m");
+	mdText(m, l);
+	for (int c = 0; c < ncols; c++) {
+		mdFill(m, "─", colw[c] + 2);
+		mdText(m, c + 1 < ncols ? mid : r);
+	}
+	mdEndLine(m);
+}
+
+static int mdRenderTable(mdctx *m, int start) {
+	int end = start + 2;
+	while (end < E.numrows) {
+		char *p = E.row[end].render;
+		while (*p == ' ') p++;
+		if (!mdIsTableRow(p)) break;
+		end++;
+	}
+
+	int colw[MD_MAX_COLS] = {0};
+	int ncols = 0;
+	char cells[MD_MAX_COLS][256];
+
+	for (int r = start; r < end; r++) {
+		if (r == start + 1) continue; // skip separator row
+		char *p = E.row[r].render;
+		while (*p == ' ') p++;
+		int n = mdSplitCells(p, cells);
+		if (n > ncols) ncols = n;
+		for (int c = 0; c < n; c++) {
+			int w = mdPlainLen(cells[c]);
+			if (w > colw[c]) colw[c] = w;
+		}
+	}
+
+	mdTableBorder(m, ncols, colw, "┌", "┬", "┐");
+	for (int r = start; r < end; r++) {
+		if (r == start + 1) {
+			mdTableBorder(m, ncols, colw, "├", "┼", "┤");
+			continue;
+		}
+		char *p = E.row[r].render;
+		while (*p == ' ') p++;
+		int n = mdSplitCells(p, cells);
+		for (int c = 0; c < ncols; c++) {
+			mdStr(m, "\x1b[0m\x1b[90m");
+			mdText(m, "│ ");
+			m->base = (r == start) ? "\x1b[1;38;5;75m" : "";
+			int before = m->col;
+			if (c < n) mdInline(m, cells[c]);
+			mdStr(m, "\x1b[0m");
+			while (m->col - before < colw[c]) mdChar(m, " ", 1);
+			mdChar(m, " ", 1);
+		}
+		mdStr(m, "\x1b[90m");
+		mdText(m, "│");
+		mdEndLine(m);
+	}
+	mdTableBorder(m, ncols, colw, "└", "┴", "┘");
+	return end - 1; // last row consumed
+}
+
 static void mdRender(mdctx *m) { // goes through the file line by line and picks the style from how it starts
 	int code = 0; // inside a ``` block?
 	for (int i = 0; i < E.numrows; i++) {
@@ -851,7 +959,12 @@ static void mdRender(mdctx *m) { // goes through the file line by line and picks
 			m->indent = 2;
 			mdStr(m, "\x1b[0m\x1b[38;5;150m");
 			mdText(m, s);
-		} else if (*t == '#') { // headings, more # = smaller heading
+		} else if (mdIsTableRow(t) && i + 1 < E.numrows &&
+		           mdIsTableSep(E.row[i + 1].render + strspn(E.row[i + 1].render, " "))) {
+			i = mdRenderTable(m, i);
+			continue;
+		
+ 		} else if (*t == '#') { // headings, more # = smaller heading
 			int lvl = 0;
 			while (t[lvl] == '#') lvl++;
 			if (lvl <= 6 && (t[lvl] == ' ' || !t[lvl])) {
@@ -1018,7 +1131,7 @@ void editorDrawStatusBar(struct abuf *ab) { // status bar at the bottom
 	
 	char status[80], rstatus[80];
 	int len = snprintf(status, sizeof(status), "%.20s - %d lines %s", E.filename ? E.filename : "[No Name]", E.numrows, E.dirty ? "(modified)" : " ");
-	int rlen = snprintf(rstatus, sizeof(rstatus), "%s%s | %d/%d", mdIsMarkdown() ? "Ctrl-p = preview | " : "", md_on ? "preview" : E.syntax ? E.syntax->filetype : "no ft", E.cy + 1, E.numrows);
+	int rlen = snprintf(rstatus, sizeof(rstatus), "%s%s | %d/%d", mdIsMarkdown() ? (md_on ? "Ctrl-p = edit | " : "Ctrl-p = preview | ") : "", md_on? "preview" : E.syntax ? E.syntax->filetype : "no ft", E.cy + 1, E.numrows);
 	if (len > E.screencols) len = E.screencols;
 	abAppend(ab, status, len);
 

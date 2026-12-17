@@ -1,4 +1,4 @@
-# katzi
+# slim
 
 a text editor in C. no ncurses, no dependencies, just raw termios and ~1000 lines.
 
@@ -25,8 +25,9 @@ make && ./slim file.c
 | `Ctrl-S` | save                                  |
 | `Ctrl-F` | search (arrows to jump, `Esc` to bail) |
 | `Ctrl-Q` | quit (it'll nag you if unsaved)       |
+| `Ctrl-P` | preview markdowns (visible in md files) |
 
-syntax highlighting for C. incremental search. that's the pitch.
+syntax highlighting for C. incremental search. that's all for now.
 
 ## where this is going
 

@@ -1,5 +1,6 @@
 # Compiled binary
 slim
+katsh
 
 # Debian packaging artifacts
 slim-pkg/
