@@ -17,6 +17,7 @@
 #define KSH_RL_BUFSIZE 1024 // starting size for a line, doubles if u type a whole essay xD
 #define KSH_TOK_BUFSIZE 64 // same deal for no of words
 #define KSH_TOK_DELIM " \t\n\r\a" // anything in here splits one word from the next
+#define TILDE_COLOR "\x1b[38;2;99;102;241m"
 
 /*** data ***/
 extern char **environ; // the env vars as a NULL terminated array of "NAME=value" strings, libc keeps it for us
@@ -315,7 +316,7 @@ static int ksh_execute(char **args) { // builtin or external program?
 static void ksh_loop(void) { // the whole shell in one loop: prompt -> read -> split -> run -> repeat
 	while (!should_exit) {
 		if (interactive) { // no prompt for scripts
-			printf("~ ");
+			printf(TILDE_COLOR "~ ");
 			fflush(stdout); // no '\n' in the prompt, so flushing it manually to make sure it shows up
 		}
 
