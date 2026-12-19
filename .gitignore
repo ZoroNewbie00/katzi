@@ -1,9 +1,13 @@
-# Compiled binary
-slim
-katsh
+# compiled binaries
+/editor/slim
+/shell/katsh
+/shell/katsh-asan
+/shell/tests/test_lexer
+/shell/tests/test_parser
 
 # Debian packaging artifacts
 slim-pkg/
+apt-repo/
 *.deb
 
 project ref

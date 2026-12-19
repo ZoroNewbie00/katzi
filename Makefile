@@ -1,8 +1,15 @@
-slim: slim.c
-	$(CC) slim.c -o slim -Wall -Wextra -Werror -pedantic -std=c99
-katsh: katsh.c
-	$(CC) katsh.c -o katsh -Wall -Wextra -Werror -pedantic -std=c99
-clean: 
-	rm -f slim katsh
+# `make` builds everything, `make editor` / `make shell` builds one piece, `make test` runs the shell tests
+SUBDIRS = editor shell
 
-.PHONY: clean
+all: $(SUBDIRS)
+
+$(SUBDIRS):
+	$(MAKE) -C $@
+
+test:
+	$(MAKE) -C shell test
+
+clean:
+	for d in $(SUBDIRS); do $(MAKE) -C $$d clean; done
+
+.PHONY: all test clean $(SUBDIRS)

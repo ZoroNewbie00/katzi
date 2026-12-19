@@ -1,0 +1,33 @@
+# used AI for making the ci
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build editor and shell
+        run: make
+
+      - name: Run shell tests
+        run: make test
+
+  sanitizers:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build the shell with ASan + UBSan
+        run: make -C shell katsh-asan
+
+      - name: Run the shell tests on the sanitizer build
+        working-directory: shell
+        run: KATSH=./katsh-asan sh tests/run.sh

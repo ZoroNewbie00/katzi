@@ -1,44 +1,41 @@
-# slim
+# katzi
 
-a text editor in C. no ncurses, no dependencies, just raw termios and ~1000 lines.
+the whole stack, built from scratch in C. no ncurses, no readline, no dependencies, just syscalls.
 
-it's called `slim`. it works. it's still being built.
+| folder    | what                                              | status               |
+| --------- | ------------------------------------------------- | -------------------- |
+| `editor/` | **slim**, a terminal text editor                  | works, still growing |
+| `shell/`  | **katsh**, a shell that will host slim            | in progress          |
 
 ## get it
 
-ubuntu / debian (amd64):
+ubuntu / debian (amd64), installs slim:
 
 ```bash
 curl -fsSL https://zoronewbie00.github.io/katzi/setup.sh | sudo bash
 ```
 
-or just build it:
+or build from source:
 
 ```bash
-make && ./slim file.c
+make                   # builds slim + katsh
+./editor/slim file.c
+./shell/katsh
+make test              # shell unit + end to end tests
 ```
 
-## keys
-
-| key      | does                                  |
-| -------- | ------------------------------------- |
-| `Ctrl-S` | save                                  |
-| `Ctrl-F` | search (arrows to jump, `Esc` to bail) |
-| `Ctrl-Q` | quit (it'll nag you if unsaved)       |
-| `Ctrl-P` | preview markdowns (visible in md files) |
-
-syntax highlighting for C. incremental search. that's all for now.
-
 ## where this is going
-
-slim is the first piece. the plan is to build the whole stack myself:
 
 - [x] **slim**: the editor
 - [ ] **vim-style modal editing** in slim
 - [ ] **my own memory allocator**: malloc, free, the whole thing
-- [ ] **my own shell**, which is where slim will live
+- [ ] **my own shell**, which is where slim will live (lexer, parser and redirection are in, pipelines are next)
 - [ ] **a shared library** that all three sit on, so they stop reinventing the same terminal code
 
 then everything runs on my allocator, inside my shell, editing files in my editor.
 
-that's the whole idea. check back later.
+each folder has its own readme.
+
+## license
+
+mit, see [LICENSE](LICENSE).

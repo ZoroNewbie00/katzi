@@ -4,6 +4,9 @@ platform: "linux"
 version: "${VERSION}"
 maintainer: "ZoroNewbie00 <eshanhirdesh@gmail.com>"
 description: "A lightweight terminal text editor written in C"
+license: "MIT"
 contents:
-  - src: ./slim
+  - src: ./editor/slim
     dst: /usr/bin/slim
+  - src: ./LICENSE
+    dst: /usr/share/doc/slim-editor/copyright

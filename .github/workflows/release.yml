@@ -1,3 +1,4 @@
+# used AI for making the release flow
 name: Release Ubuntu Package
 
 on:
@@ -16,7 +17,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Compile slim
-        run: make
+        run: make -C editor
 
       - name: Extract version
         id: ver
