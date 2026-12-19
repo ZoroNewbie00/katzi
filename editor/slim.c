@@ -94,6 +94,44 @@ char *C_HL_keywords[] = {
 	"#include|", "#define|", "struct|", "union|", "static|", "enum|", "int|", "long|", "double|", "float|", "char|", "unsigned|", "signed|", "void|", NULL
 };
 
+// same deal as the c ones, keyword1 (yellow) = flow stuff, keyword2 (green) = decls/types/literals (the | ones)
+char *PY_HL_extensions[] = { ".py", NULL };
+char *PY_HL_keywords[] = {
+	"if", "elif", "else", "while", "for", "in", "return", "break", "continue", "try", "except", "finally", "with", "as", "pass", "raise", "yield", "import", "from", "lambda", "and", "or", "not", "is", "assert", "del",
+	"def|", "class|", "global|", "None|", "True|", "False|", "self|", "int|", "str|", "float|", "list|", "dict|", "set|", "tuple|", "bool|", NULL
+};
+
+char *JS_HL_extensions[] = { ".js", ".mjs", ".ts", NULL };
+char *JS_HL_keywords[] = {
+	"if", "else", "for", "while", "switch", "case", "default", "break", "continue", "return", "try", "catch", "finally", "throw", "new", "await", "async", "import", "export", "from", "typeof", "of", "in",
+	"function|", "class|", "const|", "let|", "var|", "null|", "undefined|", "true|", "false|", "this|", NULL
+};
+
+char *JAVA_HL_extensions[] = { ".java", NULL };
+char *JAVA_HL_keywords[] = {
+	"if", "else", "for", "while", "switch", "case", "default", "break", "continue", "return", "try", "catch", "finally", "throw", "throws", "new", "import", "package", "extends", "implements",
+	"class|", "interface|", "enum|", "public|", "private|", "protected|", "static|", "final|", "void|", "int|", "long|", "double|", "float|", "char|", "boolean|", "byte|", "short|", "String|", "null|", "true|", "false|", "this|", NULL
+};
+
+char *GO_HL_extensions[] = { ".go", NULL };
+char *GO_HL_keywords[] = {
+	"if", "else", "for", "range", "switch", "case", "default", "break", "continue", "return", "go", "defer", "select", "fallthrough", "goto", "package", "import",
+	"func|", "type|", "struct|", "interface|", "map|", "chan|", "var|", "const|", "int|", "int64|", "uint|", "float64|", "string|", "bool|", "byte|", "error|", "nil|", "true|", "false|", NULL
+};
+
+char *SH_HL_extensions[] = { ".sh", ".bash", NULL };
+char *SH_HL_keywords[] = {
+	"if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "return", "break", "continue",
+	"function|", "echo|", "export|", "local|", "cd|", "exit|", "source|", NULL
+};
+
+char *RS_HL_extensions[] = { ".rs", NULL };
+char *RS_HL_keywords[] = {
+	"if", "else", "match", "while", "for", "loop", "in", "break", "continue", "return", "where", "as", "use", "mod", "pub", "async", "await", "move", "unsafe", "dyn", "ref",
+	"fn|", "let|", "mut|", "const|", "static|", "struct|", "enum|", "impl|", "trait|", "type|", "self|", "Self|", "true|", "false|", "None|", "Some|", "Ok|", "Err|",
+	"i8|", "i16|", "i32|", "i64|", "isize|", "u8|", "u16|", "u32|", "u64|", "usize|", "f32|", "f64|", "bool|", "char|", "str|", "String|", "Vec|", "Option|", "Result|", "Box|", NULL
+};
+
 struct editorSyntax HLDB [] = {
 	{
 		"c",
@@ -102,15 +140,280 @@ struct editorSyntax HLDB [] = {
 		"//", "/*", "*/",
 		HL_HIGHLIGHT_NUMBERS | HL_HIGHLIGHT_STRINGS
 	},
+	{
+		"python",
+		PY_HL_extensions,
+		PY_HL_keywords,
+		"#", NULL, NULL, // no block comments in python, NULLs get skipped by editorUpdateSyntax
+		HL_HIGHLIGHT_NUMBERS | HL_HIGHLIGHT_STRINGS
+	},
+	{
+		"javascript",
+		JS_HL_extensions,
+		JS_HL_keywords,
+		"//", "/*", "*/",
+		HL_HIGHLIGHT_NUMBERS | HL_HIGHLIGHT_STRINGS
+	},
+	{
+		"java",
+		JAVA_HL_extensions,
+		JAVA_HL_keywords,
+		"//", "/*", "*/",
+		HL_HIGHLIGHT_NUMBERS | HL_HIGHLIGHT_STRINGS
+	},
+	{
+		"go",
+		GO_HL_extensions,
+		GO_HL_keywords,
+		"//", "/*", "*/",
+		HL_HIGHLIGHT_NUMBERS | HL_HIGHLIGHT_STRINGS
+	},
+	{
+		"shell",
+		SH_HL_extensions,
+		SH_HL_keywords,
+		"#", NULL, NULL,
+		HL_HIGHLIGHT_NUMBERS | HL_HIGHLIGHT_STRINGS
+	},
+	{
+		"rust",
+		RS_HL_extensions,
+		RS_HL_keywords,
+		"//", "/*", "*/", // rust nests block comments but this doesnt, good enough. also 'a lifetimes look like strings, thats on the string logic
+		HL_HIGHLIGHT_NUMBERS | HL_HIGHLIGHT_STRINGS
+	},
 };
 
 #define HLDB_ENTRIES (sizeof(HLDB) / sizeof(HLDB[0]))
+
+/*** config & settings ***/
+#define WRAP_OFF 0 // sideways scrolling, the og behaviour
+#define WRAP_SOFT 1 // long lines continue on the next screen row, text itself untouched
+#define WRAP_HARD 2 // real newlines get inserted while typing
+
+enum { O_SOFT_TABS, O_INDENT_WIDTH, O_AUTO_INDENT, O_WRAP, O_WRAP_COL, O_COUNT }; // the options that can also be set per filetype
+enum { SEL_LEFT = 2000, SEL_RIGHT, SEL_UP, SEL_DOWN, SEL_HOME, SEL_END, PASTE_START, PASTE_END }; // shift+arrows & bracketed paste markers, editorReadKey() hands these out
+
+struct optset { int v[O_COUNT]; }; // -1 = not set, falls through to the next layer
+struct ftOpts { char name[24]; struct optset o; };
+
+static struct optset opt_global = { { 1, 4, 1, WRAP_OFF, 0 } }; // soft tabs, indent width, auto indent, wrap, wrap col (0 = screen width)
+static struct optset opt_sess = { { -1, -1, -1, -1, -1 } }; // runtime toggles (Ctrl-t / Ctrl-o / Ctrl-w), beats everything else
+static struct ftOpts ft_opts[16]; // the [python], [go].. sections of the rc file
+static int ft_nopts = 0;
+
+static int cfg_tab_stop = SLIM_TAB_STOP; // the og defines turn into the defaults, rc file can override them
+static int cfg_quit_times = SLIM_QUIT_TIMES;
+#undef SLIM_TAB_STOP
+#define SLIM_TAB_STOP (cfg_tab_stop)
+#undef SLIM_QUIT_TIMES
+#define SLIM_QUIT_TIMES (cfg_quit_times)
+
+static int cfg_linenums = 1; // 0 off, 1 absolute, 2 relative (Ctrl-n cycles through them)
+static int cfg_osc52 = 1; // also push copied text to the system clipboard through the terminal
+static int cfg_color[8]; // syntax colors indexed by the HL_ values, 0 = keep the default
+static int cfg_select_color = 24, cfg_linenum_color = 240, cfg_curline_color = 214; // 256 color indexes
+static char cfg_err[80] = ""; // first rc file problem, shown in the status bar on startup
+
+static int raw_insert = 0; // paste code sets this so auto indent & hard wrap stay out of the way
+static int term_cols = 0; // real terminal width, E.screencols shrinks to make room for the line numbers
+static int gutter = 0; // width of the line number column (0 = off)
+
+static int wrap_segoff = 0; // soft wrap: which chunk of the top line gets drawn first (only a line taller than the screen needs this)
+static int wrap_crow = 0, wrap_ccol = 0; // soft wrap: where the cursor lands on screen, filled in by editorScrollWrapped()
+
+static int ciEq(const char *a, const char *b) { // case insensitive ==, tiny so no strings.h needed
+	for (; *a && *b; a++, b++) if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;
+	return *a == *b;
+}
+
+static int getOpt(int k) { // runtime toggle > [filetype] section > global part of the rc file
+	if (opt_sess.v[k] >= 0) return opt_sess.v[k];
+	const char *ft = E.syntax ? E.syntax->filetype : "";
+	for (int i = 0; i < ft_nopts; i++)
+		if (ciEq(ft_opts[i].name, ft) && ft_opts[i].o.v[k] >= 0) return ft_opts[i].o.v[k];
+	return opt_global.v[k];
+}
+
+// the old statics turned into lookups, so the rest of the code reads the same as before
+#define soft_tabs getOpt(O_SOFT_TABS)
+#define auto_indent getOpt(O_AUTO_INDENT)
+#define wrap_mode getOpt(O_WRAP)
+#define SLIM_INDENT_WIDTH getOpt(O_INDENT_WIDTH)
+
+static struct ftOpts *cfgFiletype(const char *name) { // finds the [section] slot or makes one
+	for (int i = 0; i < ft_nopts; i++) if (ciEq(ft_opts[i].name, name)) return &ft_opts[i];
+	if (ft_nopts == 16) return NULL;
+	struct ftOpts *f = &ft_opts[ft_nopts++];
+	snprintf(f->name, sizeof(f->name), "%s", name);
+	for (int i = 0; i < O_COUNT; i++) f->o.v[i] = -1;
+	return f;
+}
+
+static int cfgBool(const char *v) { // -1 = not a bool
+	if (ciEq(v, "on") || ciEq(v, "true") || ciEq(v, "yes") || !strcmp(v, "1")) return 1;
+	if (ciEq(v, "off") || ciEq(v, "false") || ciEq(v, "no") || !strcmp(v, "0")) return 0;
+	return -1;
+}
+
+static int cfgInt(const char *v, int lo, int hi, int *out) {
+	char *end;
+	long n = strtol(v, &end, 10);
+	if (end == v || *end || n < lo || n > hi) return 0;
+	*out = (int)n;
+	return 1;
+}
+
+static int cfgColorName(const char *v) { // name -> ansi code (30-37, bright 90-97), 0 = no such color
+	static const char *names[] = { "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white" };
+	for (int i = 0; i < 8; i++) {
+		char b[24];
+		if (ciEq(v, names[i])) return 30 + i;
+		snprintf(b, sizeof(b), "bright_%s", names[i]);
+		if (ciEq(v, b)) return 90 + i;
+	}
+	return 0;
+}
+
+static int cfgParseOpt(struct optset *o, const char *k, const char *v) { // the per filetype capable ones. 1 ok, 0 unknown key, -1 bad value
+	int n;
+	if (!strcmp(k, "soft_tabs")) { n = cfgBool(v); if (n < 0) return -1; o->v[O_SOFT_TABS] = n; return 1; }
+	if (!strcmp(k, "auto_indent")) { n = cfgBool(v); if (n < 0) return -1; o->v[O_AUTO_INDENT] = n; return 1; }
+	if (!strcmp(k, "indent_width")) { if (!cfgInt(v, 1, 16, &n)) return -1; o->v[O_INDENT_WIDTH] = n; return 1; }
+	if (!strcmp(k, "wrap_col")) { if (!cfgInt(v, 0, 500, &n)) return -1; o->v[O_WRAP_COL] = n; return 1; }
+	if (!strcmp(k, "wrap")) {
+		if (ciEq(v, "off")) o->v[O_WRAP] = WRAP_OFF;
+		else if (ciEq(v, "soft")) o->v[O_WRAP] = WRAP_SOFT;
+		else if (ciEq(v, "hard")) o->v[O_WRAP] = WRAP_HARD;
+		else return -1;
+		return 1;
+	}
+	return 0;
+}
+
+static int cfgParseGlobal(const char *k, const char *v) { // global only stuff. same return values
+	int n;
+	if (!strcmp(k, "tab_stop")) { if (!cfgInt(v, 1, 16, &n)) return -1; cfg_tab_stop = n; return 1; }
+	if (!strcmp(k, "quit_times")) { if (!cfgInt(v, 0, 20, &n)) return -1; cfg_quit_times = n; return 1; }
+	if (!strcmp(k, "line_numbers")) {
+		if (ciEq(v, "relative")) cfg_linenums = 2;
+		else if ((n = cfgBool(v)) >= 0) cfg_linenums = n;
+		else return -1;
+		return 1;
+	}
+	if (!strcmp(k, "osc52")) { n = cfgBool(v); if (n < 0) return -1; cfg_osc52 = n; return 1; }
+	if (!strcmp(k, "select_color")) { if (!cfgInt(v, 0, 255, &n)) return -1; cfg_select_color = n; return 1; }
+	if (!strcmp(k, "linenum_color")) { if (!cfgInt(v, 0, 255, &n)) return -1; cfg_linenum_color = n; return 1; }
+	if (!strcmp(k, "curline_color")) { if (!cfgInt(v, 0, 255, &n)) return -1; cfg_curline_color = n; return 1; }
+	if (!strncmp(k, "color_", 6)) { // color_string = magenta, color_comment = bright_black.. (or default)
+		static const struct { const char *name; int a, b; } cm[] = {
+			{ "string", HL_STRING, HL_STRING }, { "comment", HL_COMMENT, HL_MLCOMMENT }, { "number", HL_NUMBER, HL_NUMBER },
+			{ "keyword1", HL_KEYWORD1, HL_KEYWORD1 }, { "keyword2", HL_KEYWORD2, HL_KEYWORD2 }
+		};
+		for (unsigned int i = 0; i < sizeof(cm) / sizeof(cm[0]); i++) {
+			if (strcmp(k + 6, cm[i].name)) continue;
+			int code = 0;
+			if (!ciEq(v, "default") && !(code = cfgColorName(v))) return -1;
+			cfg_color[cm[i].a] = cfg_color[cm[i].b] = code;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static char *cfgTrim(char *s) { // strips whitespace on both ends (in place)
+	while (isspace((unsigned char)*s)) s++;
+	char *e = s + strlen(s);
+	while (e > s && isspace((unsigned char)e[-1])) *--e = '\0';
+	return s;
+}
+
+static void cfgErr(int line, const char *what, const char *key) {
+	if (cfg_err[0]) return; // only the first problem fits in the status bar anyway
+	snprintf(cfg_err, sizeof(cfg_err), "slimrc line %d: %s '%s'", line, what, key);
+}
+
+static void cfgLoad(const char *path) { // key = value lines, # comments, [filetype] sections (python, c, go..). missing file is fine
+	FILE *fp = fopen(path, "r");
+	if (!fp) return;
+	char *line = NULL;
+	size_t cap = 0;
+	ssize_t n;
+	int lineno = 0;
+	struct optset dummy;
+	struct optset *target = &opt_global;
+
+	while ((n = getline(&line, &cap, fp)) != -1) {
+		lineno++;
+		char *hash = strchr(line, '#');
+		if (hash) *hash = '\0';
+		char *s = cfgTrim(line);
+		if (!*s) continue;
+
+		if (*s == '[') { // section header, everything after it is for that filetype only
+			char *close = strchr(s, ']');
+			if (!close) { cfgErr(lineno, "bad section", s); continue; }
+			*close = '\0';
+			char *name = cfgTrim(s + 1);
+			if (ciEq(name, "global") || !strcmp(name, "*")) target = &opt_global;
+			else {
+				struct ftOpts *f = cfgFiletype(name);
+				target = f ? &f->o : &dummy; // too many sections, the extras get parsed & thrown away
+			}
+			continue;
+		}
+
+		char *eq = strchr(s, '=');
+		if (!eq) { cfgErr(lineno, "missing = in", s); continue; }
+		*eq = '\0';
+		char *key = cfgTrim(s);
+		char *val = cfgTrim(eq + 1);
+		for (char *p = key; *p; p++) *p = tolower((unsigned char)*p);
+
+		int r = cfgParseOpt(target, key, val);
+		if (r == 0) r = cfgParseGlobal(key, val);
+		if (r == 0) cfgErr(lineno, "unknown option", key);
+		else if (r < 0) cfgErr(lineno, "bad value for", key);
+	}
+	free(line);
+	fclose(fp);
+}
+
+static void cfgLoadAll() { // $SLIMRC wins, otherwise ~/.slimrc and then ./.slimrc on top of it
+	const char *env = getenv("SLIMRC");
+	if (env && *env) { cfgLoad(env); return; }
+	const char *home = getenv("HOME");
+	if (home) {
+		char path[512];
+		snprintf(path, sizeof(path), "%s/.slimrc", home);
+		cfgLoad(path);
+	}
+	cfgLoad(".slimrc");
+}
+
+static void editorUpdateGutter() { // line number column width, shrinks screencols to match (E.screencols = text area, term_cols = whole terminal)
+	if (!term_cols) term_cols = E.screencols;
+	gutter = 0;
+	if (cfg_linenums) {
+		int digits = 1;
+		for (int n = E.numrows; n >= 10; n /= 10) digits++;
+		if (digits < 3) digits = 3; // so the column doesnt jump around at 10 and 100 lines
+		gutter = digits + 1; // + a space between numbers and text
+	}
+	if (gutter > term_cols / 2) gutter = 0; // tiny terminal, text matters more
+	E.screencols = term_cols - gutter;
+}
+
+static void disableBracketedPaste() { // paste mode gets turned on in main(), this puts the terminal back
+	if (write(STDOUT_FILENO, "\x1b[?2004l", 8) < 0) {}
+}
 
 /*** prototypes ***/
 void die(const char *s); 
 void editorSetStatusMessage(const char *fmt, ...);
 void editorRefreshScreen();
 char *editorPrompt(char *prompt, void (*callback)(char *, int));
+int editorHardWrap(int c);
 
 /*** terminal ***/
 void disableRaw() { // restoring terminals og attr when program exits
@@ -156,6 +459,29 @@ int editorReadKey() { // low-level keypress read
 		if (seq[0] == '[') {
 			if (seq[1] >= '0' && seq[1] <= '9') {
 				if(read(STDIN_FILENO, &seq[2], 1) != 1) return '\x1b';
+				if (seq[2] == ';') { // modified keys, <esc>[1;2C is shift+right and so on
+					char mod, fin;
+					if (read(STDIN_FILENO, &mod, 1) != 1) return '\x1b';
+					if (read(STDIN_FILENO, &fin, 1) != 1) return '\x1b';
+					int shift = (mod == '2');
+					switch (fin) {
+						case 'A': return shift ? SEL_UP : ARROW_UP;
+						case 'B': return shift ? SEL_DOWN : ARROW_DOWN;
+						case 'C': return shift ? SEL_RIGHT : ARROW_RIGHT;
+						case 'D': return shift ? SEL_LEFT : ARROW_LEFT;
+						case 'H': return shift ? SEL_HOME : HOME_KEY;
+						case 'F': return shift ? SEL_END : END_KEY;
+					}
+					return '\x1b';
+				}
+				if (seq[1] == '2' && seq[2] == '0') { // bracketed paste, <esc>[200~ starts it and <esc>[201~ ends it
+					char d, t;
+					if (read(STDIN_FILENO, &d, 1) != 1) return '\x1b';
+					if (read(STDIN_FILENO, &t, 1) != 1) return '\x1b';
+					if (t == '~' && d == '0') return PASTE_START;
+					if (t == '~' && d == '1') return PASTE_END;
+					return '\x1b';
+				}
 				if (seq[2] == '~') {
 					switch (seq[1]){
 						case '1': return HOME_KEY;
@@ -222,7 +548,7 @@ int getWindowSize(int *rows, int *cols) {
 
 /*** syntax highlighting ***/
 int is_separator(int c) {
-	return isspace(c) || c == '\0' || strchr(",.()+-/*=~%<>[];", c) != NULL;
+	return isspace(c) || c == '\0' || strchr(",.()+-/*=~%<>[];:", c) != NULL;
 }	
 
 void editorUpdateSyntax(erow *row) {
@@ -338,6 +664,7 @@ void editorUpdateSyntax(erow *row) {
 }
 
 int editorSyntaxToColor(int hl) {
+	if (hl >= 0 && hl < 8 && cfg_color[hl]) return cfg_color[hl]; // rc file override
 	switch (hl) {
 		case HL_STRING: return 35; // magenta - string
 		case HL_COMMENT: 
@@ -486,9 +813,19 @@ void editorRowDelChar(erow *row, int at) {
 
 /*** editor operations ***/
 void editorInsertChar(int c) {
+	if (editorHardWrap(c)) return; // hard wrap mode might wanna break the line first (or eat the char)
 	if (E.cy == E.numrows) editorInsertRow(E.numrows, "", 0);
 	editorRowInsertChar(&E.row[E.cy], E.cx, c);
 	E.cx++;
+}
+
+void editorAutoIndent() { // runs right after a new line shows up, copies the indent of the line above it
+	if (raw_insert || !auto_indent || E.cy == 0) return;
+	erow *above = &E.row[E.cy - 1]; // above only keeps the part left of the cursor, so splitting mid-indent cant over-indent
+	int n = 0;
+	while (n < above->size && (above->chars[n] == ' ' || above->chars[n] == '\t')) n++; // counting the leading whitespace
+	for (int j = 0; j < n; j++) editorRowInsertChar(&E.row[E.cy], j, above->chars[j]); // copying the exact chars so tabs stay tabs
+	E.cx = n;
 }
 
 void editorInsertNewline() {
@@ -503,6 +840,41 @@ void editorInsertNewline() {
   	}
 	E.cy++;
 	E.cx = 0;
+	editorAutoIndent();
+}
+
+int editorHardWrap(int c) { // returns 1 if it ate the char (a space that landed right on the edge)
+	if (wrap_mode != WRAP_HARD || raw_insert || E.cy >= E.numrows) return 0;
+	editorUpdateGutter(); // screencols has to be the text width, the gutter grows with the line count
+	erow *row = &E.row[E.cy];
+	if (E.cx != row->size) return 0; // only wrapping when typing at the end of a line, mid-line edits are left alone
+
+	int rx = editorRowCxToRx(row, E.cx);
+	int w = (c == '\t') ? SLIM_TAB_STOP - (rx % SLIM_TAB_STOP) : 1; // a real tab is wider than 1 col
+	int lim = E.screencols - 1; // last col stays free for the cursor, else the screen scrolls sideways
+	int wc = getOpt(O_WRAP_COL); // rc file can pick a column instead (80 and so on)
+	if (wc > 0 && wc < lim) lim = wc;
+	if (rx + w <= lim) return 0; // still fits
+
+	int lead = 0; // indent isnt a place to break
+	while (lead < row->size && (row->chars[lead] == ' ' || row->chars[lead] == '\t')) lead++;
+	if (E.cx <= lead) return 0; // line is just indent, nothing to wrap
+
+	if (c == ' ' || c == '\t') { // space right on the edge, just start the next line, no trailing space left behind
+		editorInsertNewline();
+		return 1;
+	}
+
+	int k = E.cx - 1;
+	while (k >= lead && row->chars[k] != ' ' && row->chars[k] != '\t') k--; // hunting the last space before the cursor so a word never gets cut in half
+	if (k >= lead) { // found one, the word after it hops down to the next line
+		E.cx = k + 1;
+		editorInsertNewline();
+		erow *prev = &E.row[E.cy - 1]; // row pointer from before is dead (realloc), grabbing the old line again
+		while (prev->size > 0 && (prev->chars[prev->size - 1] == ' ' || prev->chars[prev->size - 1] == '\t')) editorRowDelChar(prev, prev->size - 1); // trimming the dangling space
+		E.cx = E.row[E.cy].size; // cursor back to the end of the word
+	} else editorInsertNewline(); // one giant word with no spaces, no choice but cutting it here
+	return 0;
 }
 
 void editorDelChar() {
@@ -519,6 +891,27 @@ void editorDelChar() {
 		editorDelRow(E.cy);
 		E.cy--;
 	}
+}
+
+void editorSoftBackspace() { // eats the extra spaces first so backspace inside an indent removes a whole tab's worth, editorDelChar() kills the last one
+	if (!soft_tabs || E.cy >= E.numrows || E.cx == 0) return;
+	erow *row = &E.row[E.cy];
+	for (int j = 0; j < E.cx; j++) if (row->chars[j] != ' ') return; // only when everything left of the cursor is spaces
+	int extra = (E.cx - 1) % SLIM_INDENT_WIDTH; // how far past the prev indent stop we are (minus the 1 editorDelChar() takes)
+	while (extra--) {
+		editorRowDelChar(row, E.cx - 1);
+		E.cx--;
+	}
+}
+
+void editorInsertTab() { // Tab key, spaces up to the next stop (or a real \t if soft tabs are off)
+	if (!soft_tabs) {
+		editorInsertChar('\t');
+		return;
+	}
+	int rx = (E.cy < E.numrows) ? editorRowCxToRx(&E.row[E.cy], E.cx) : 0;
+	int n = SLIM_INDENT_WIDTH - (rx % SLIM_INDENT_WIDTH); // so it lines up with the stops even if we're mid-line
+	while (n--) editorInsertChar(' ');
 }
 
 /*** file i/o ***/
@@ -590,50 +983,101 @@ void editorSave() { // adv fn for later on, writing to a new temp file then rena
 }
 
 /*** find ***/ 
-void editorFindCallback(char *query, int key) {
-	static int last_match = -1, direction = 1, saved_hl_line;
-	static char *saved_hl = NULL;
+static char *find_q = NULL; // the query while the search prompt is open, NULL otherwise
+static int find_qlen = 0;
+static int find_cur_row = -1, find_cur_rx = -1; // the match we're sitting on (render col), -1 = none
+static char find_status[48] = ""; // "match 2/13 | " for the status bar
 
-	if (saved_hl) {
-		memcpy(E.row[saved_hl_line].hl, saved_hl, E.row[saved_hl_line].rsize);
-		free(saved_hl);
-		saved_hl = NULL;
+static int findRowNext(erow *row, int lim, int incl) { // first match in a row at rx > lim (>= if incl), -1 if none. always scans from col 0 so counting & jumping agree
+	for (char *p = strstr(row->render, find_q); p; p = strstr(p + find_qlen, find_q)) {
+		int rx = (int)(p - row->render);
+		if (incl ? rx >= lim : rx > lim) return rx;
+	}
+	return -1;
 }
 
-	if (key == '\r' || key == '\x1b') {
-		last_match = -1;
-		direction = 1;
-		return;
-	} else if (key == ARROW_RIGHT || key == ARROW_DOWN) direction = 1;
-	else if (key == ARROW_LEFT || key == ARROW_UP) direction = -1;
-	else {
-		last_match = -1;
-		direction = 1;
+static int findRowPrev(erow *row, int lim) { // last match in a row at rx < lim, -1 if none
+	int last = -1;
+	for (char *p = strstr(row->render, find_q); p; p = strstr(p + find_qlen, find_q)) {
+		int rx = (int)(p - row->render);
+		if (rx >= lim) break;
+		last = rx;
 	}
+	return last;
+}
 
-	if (last_match == -1) direction = 1;
-	int curr = last_match;
-	for (int i = 0; i < E.numrows; i++) {
-		curr += direction;
-		if (curr == -1) curr = E.numrows - 1;
-		else if (curr == E.numrows) curr = 0;
-
-		erow *row = &E.row[curr];
-		char *match = strstr(row->render, query);
-		if (match) {
-			last_match = curr;
-			E.cy = curr;
-			E.cx = editorRowRxToCx(row, match - row->render);
-			E.rowoff = E.numrows;
-
-			saved_hl_line = curr;
-			saved_hl = malloc(row->rsize);
-			memcpy(saved_hl, row->hl, row->rsize);	
-			memset(&row->hl[match - row->render], HL_MATCH, strlen(query));		
-			break;
+static int findStep(int dir, int row, int rx, int incl, int *orow, int *orx) { // next / prev match from (row, rx), wraps around the file
+	int r;
+	if (dir > 0) {
+		if ((r = findRowNext(&E.row[row], rx, incl)) >= 0) { *orow = row; *orx = r; return 1; }
+		for (int i = 1; i <= E.numrows; i++) { // last lap lands on the start row again, picks up whatever was left of it
+			int rr = (row + i) % E.numrows;
+			if ((r = findRowNext(&E.row[rr], -1, 1)) >= 0) { *orow = rr; *orx = r; return 1; }
+		}
+	} else {
+		if ((r = findRowPrev(&E.row[row], rx)) >= 0) { *orow = row; *orx = r; return 1; }
+		for (int i = 1; i <= E.numrows; i++) {
+			int rr = ((row - i) % E.numrows + E.numrows) % E.numrows;
+			if ((r = findRowPrev(&E.row[rr], 1 << 30)) >= 0) { *orow = rr; *orx = r; return 1; }
 		}
 	}
+	return 0;
+}
 
+void editorFindCallback(char *query, int key) {
+	static int start_row = -1, start_rx = 0; // where the cursor was when the search began, typing finds the first match from there
+
+	if (key == '\r' || key == '\x1b') { // done, highlights & the count go away
+		free(find_q);
+		find_q = NULL;
+		find_cur_row = -1;
+		find_status[0] = '\0';
+		start_row = -1;
+		return;
+	}
+
+	free(find_q);
+	find_q = NULL;
+	if (!*query || E.numrows == 0) { // nothing to look for yet
+		find_cur_row = -1;
+		find_status[0] = '\0';
+		return;
+	}
+	find_q = strdup(query);
+	find_qlen = (int)strlen(query);
+
+	if (start_row < 0) {
+		start_row = (E.cy < E.numrows) ? E.cy : E.numrows - 1;
+		start_rx = (E.cy < E.numrows) ? editorRowCxToRx(&E.row[E.cy], E.cx) : 0;
+	}
+
+	int dir = 0;
+	if (key == ARROW_RIGHT || key == ARROW_DOWN) dir = 1;
+	else if (key == ARROW_LEFT || key == ARROW_UP) dir = -1;
+
+	int row, rx, found;
+	if (dir && find_cur_row >= 0) found = findStep(dir, find_cur_row, find_cur_rx, 0, &row, &rx);
+	else found = findStep(1, start_row, start_rx, 1, &row, &rx); // typing / backspacing: first match from where we started
+
+	if (found) {
+		find_cur_row = row;
+		find_cur_rx = rx;
+		E.cy = row;
+		E.cx = editorRowRxToCx(&E.row[row], rx);
+		E.rowoff = E.numrows; // forces the scroll to put the match on screen
+		if (rx + find_qlen > E.coloff + E.screencols) E.coloff = rx + find_qlen - E.screencols; // whole word visible, not just its first letter
+	} else find_cur_row = -1;
+
+	int total = 0, idx = 0; // every match in the file, and which one we're on
+	for (int r = 0; r < E.numrows; r++) {
+		for (char *p = strstr(E.row[r].render, find_q); p; p = strstr(p + find_qlen, find_q)) {
+			total++;
+			int prx = (int)(p - E.row[r].render);
+			if (find_cur_row >= 0 && (r < find_cur_row || (r == find_cur_row && prx <= find_cur_rx))) idx++;
+		}
+	}
+	if (total) snprintf(find_status, sizeof(find_status), "match %d/%d | ", idx, total);
+	else snprintf(find_status, sizeof(find_status), "no match | ");
 }
 
 void editorFind() {
@@ -683,6 +1127,8 @@ typedef struct { // everything the renderer has to remember while drawing
 	int width, indent;  // wrap width, hanging indent for wrapped lines
 	const char *base;   // style of the whole block (heading, quote...)
 	int quote;          // draw a quote bar on wrapped lines
+	int dry;            // measuring only, nothing gets drawn (table cell widths)
+	int limit;          // drop chars past this column, 0 = no limit (keeps a table cell inside its box)
 } mdctx;
 
 int mdIsMarkdown() { // preview only makes sense for readme type files
@@ -696,7 +1142,7 @@ static int mdVisible(mdctx *m) { // is the line we're on inside the screen windo
 }
 
 static void mdPut(mdctx *m, const char *s, int len) { // only keep on-screen lines
-	if (mdVisible(m)) abAppend(m->out, s, len);
+	if (!m->dry && mdVisible(m)) abAppend(m->out, s, len);
 }
 
 static void mdStr(mdctx *m, const char *s) { mdPut(m, s, strlen(s)); } // shortcut so we dont count the length by hand
@@ -717,6 +1163,7 @@ static void mdWrap(mdctx *m) { // line too long, continue on the next one with t
 
 // print one character (may be multi-byte UTF-8, counted as one column)
 static void mdChar(mdctx *m, const char *s, int len) {
+	if (m->limit && m->col >= m->limit) return; // table cell is full, the rest gets clipped instead of wrecking the row
 	if (m->col >= m->width) mdWrap(m);
 	if ((unsigned char)*s < 32 || *s == 127) s = " ", len = 1; // never leak control bytes
 	mdPut(m, s, len);
@@ -864,16 +1311,49 @@ static int mdSplitCells(const char *s, char cells[MD_MAX_COLS][256]) {
 	return n;
 }
 
-static int mdPlainLen(const char *s) { // visible width after stripping inline markers
-	int len = 0;
-	while (*s) {
-		if (*s == '\\' && s[1] && ispunct((unsigned char)s[1])) { len++; s += 2; continue; }
-		if (*s == '`' && strchr(s + 1, '`')) { s++; continue; }
-		if (!strncmp(s, "**", 2) || !strncmp(s, "__", 2) || !strncmp(s, "~~", 2)) { s += 2; continue; }
-		len++;
-		s += mdCharLen(s);
+static int mdMeasure(mdctx *m, const char *s) { // how many columns mdInline() takes for this text, dry run (so it can never disagree with the real drawing)
+	int col = m->col, width = m->width, dry = m->dry, limit = m->limit;
+	const char *base = m->base;
+	m->dry = 1; m->width = 1 << 20; m->limit = 0; m->col = 0; // huge width so nothing wraps in here
+	mdInline(m, s);
+	int w = m->col;
+	m->col = col; m->width = width; m->dry = dry; m->limit = limit; m->base = base;
+	return w;
+}
+
+// k-th line of a table cell wrapped to w columns. breaks at spaces (not inside `code`), hard cuts a word thats too long. returns 0 when there is no k-th line
+static int mdCellLine(const char *cell, int w, int k, int *off, int *len) {
+	const char *ls = cell; // start of the current line
+	if (w < 1) w = 1;
+	for (int line = 0; ; line++) {
+		int vis = 0, incode = 0;
+		const char *p = ls, *bp = NULL; // bp = last space we could break at
+		while (*p) {
+			int adv, v = 1;
+			if (*p == '\\' && p[1] && ispunct((unsigned char)p[1])) adv = 2;
+			else if (*p == '`') {
+				if (incode) { incode = 0; adv = 1; v = 0; }
+				else if (strchr(p + 1, '`')) { incode = 1; adv = 1; v = 0; }
+				else adv = 1;
+			} else if (!incode && (!strncmp(p, "**", 2) || !strncmp(p, "__", 2) || !strncmp(p, "~~", 2))) { adv = 2; v = 0; }
+			else adv = mdCharLen(p);
+			if (vis + v > w) break;
+			if (*p == ' ' && !incode) bp = p;
+			vis += v;
+			p += adv;
+		}
+		const char *cut = p, *next = p;
+		if (*p) { // didnt fit
+			if (*p == ' ' && !incode) { cut = p; next = p + 1; }
+			else if (bp && bp > ls) { cut = bp; next = bp + 1; }
+			else if (p == ls) { cut = next = p + mdCharLen(p); } // cant even fit one char, still has to move forward
+			while (*next == ' ') next++;
+		}
+		if (line == k) { *off = (int)(ls - cell); *len = (int)(cut - ls); return 1; }
+		if (!*p) return 0; // that was the last line
+		ls = next;
+		if (!*ls) return 0; // nothing but trailing spaces left
 	}
-	return len;
 }
 
 static void mdTableBorder(mdctx *m, int ncols, int *colw, const char *l, const char *mid, const char *r) {
@@ -906,9 +1386,19 @@ static int mdRenderTable(mdctx *m, int start) {
 		int n = mdSplitCells(p, cells);
 		if (n > ncols) ncols = n;
 		for (int c = 0; c < n; c++) {
-			int w = mdPlainLen(cells[c]);
+			int w = mdMeasure(m, cells[c]);
 			if (w > colw[c]) colw[c] = w;
 		}
+	}
+
+	int total = 3 * ncols + 1; // each column is "│ " + text + " ", plus the last │
+	for (int c = 0; c < ncols; c++) total += colw[c];
+	while (total > m->width) { // table wider than the screen: the widest column gives up a column at a time, its text wraps inside the cell
+		int widest = 0;
+		for (int c = 1; c < ncols; c++) if (colw[c] > colw[widest]) widest = c;
+		if (colw[widest] <= 3) break;
+		colw[widest]--;
+		total--;
 	}
 
 	mdTableBorder(m, ncols, colw, "┌", "┬", "┐");
@@ -920,19 +1410,36 @@ static int mdRenderTable(mdctx *m, int start) {
 		char *p = E.row[r].render;
 		while (*p == ' ') p++;
 		int n = mdSplitCells(p, cells);
-		for (int c = 0; c < ncols; c++) {
-			mdStr(m, "\x1b[0m\x1b[90m");
-			mdText(m, "│ ");
-			m->base = (r == start) ? "\x1b[1;38;5;75m" : "";
-			int before = m->col;
-			if (c < n) mdInline(m, cells[c]);
-			mdStr(m, "\x1b[0m");
-			while (m->col - before < colw[c]) mdChar(m, " ", 1);
-			mdChar(m, " ", 1);
+
+		int height = 1; // a row is as tall as its most wrapped cell
+		for (int c = 0; c < n; c++) {
+			int off, len, lines = 0;
+			while (mdCellLine(cells[c], colw[c], lines, &off, &len)) lines++;
+			if (lines > height) height = lines;
 		}
-		mdStr(m, "\x1b[90m");
-		mdText(m, "│");
-		mdEndLine(m);
+
+		for (int ln = 0; ln < height; ln++) {
+			for (int c = 0; c < ncols; c++) {
+				mdStr(m, "\x1b[0m\x1b[90m");
+				mdText(m, "│ ");
+				m->base = (r == start) ? "\x1b[1;38;5;75m" : "";
+				int before = m->col, off, len;
+				if (c < n && mdCellLine(cells[c], colw[c], ln, &off, &len)) {
+					char chunk[256];
+					memcpy(chunk, cells[c] + off, len);
+					chunk[len] = '\0';
+					m->limit = before + colw[c]; // whatever sticks out of the cell gets clipped
+					mdInline(m, chunk);
+					m->limit = 0;
+				}
+				mdStr(m, "\x1b[0m");
+				for (int k = m->col - before; k < colw[c]; k++) mdChar(m, " ", 1); // padding, counted from the cell start so it always ends
+				mdChar(m, " ", 1);
+			}
+			mdStr(m, "\x1b[90m");
+			mdText(m, "│");
+			mdEndLine(m);
+		}
 	}
 	mdTableBorder(m, ncols, colw, "└", "┴", "┘");
 	return end - 1; // last row consumed
@@ -1009,7 +1516,7 @@ static void mdRender(mdctx *m) { // goes through the file line by line and picks
 }
 
 void mdDrawRows(abuf *ab) { // the preview version of editorDrawRows()
-	mdctx m = { ab, 0, 0, E.screencols, 0, "", 0 };
+	mdctx m = { ab, 0, 0, E.screencols, 0, "", 0, 0, 0 };
 
 	// first pass draws nothing, just counts lines so scrolling can be clamped
 	int want = md_off;
@@ -1051,8 +1558,325 @@ int mdHandleKey(int c) {
 	return 1; // swallow everything else: preview is read-only
 }
 
+/*** selection & clipboard ***/
+static int sel_on = 0, sel_marking = 0; // selecting?, started with Ctrl-b (so plain arrows keep extending it instead of dropping it)
+static int sel_ax = 0, sel_ay = 0; // where the selection started, the other end is always the cursor
+static int sel_cache_row = -2, sel_r0 = 0, sel_r1 = 0; // selected render cols of one row, so drawing doesnt redo the math per char
+static char *clip = NULL; // our own clipboard, osc52 copies it to the system one too
+static size_t cliplen = 0;
+
+static int selRange(int *sx, int *sy, int *ex, int *ey) { // sorted + clamped ends of the selection, 0 if theres nothing selected
+	if (!sel_on || E.numrows == 0) return 0;
+	int ax = sel_ax, ay = sel_ay, bx = E.cx, by = E.cy;
+	if (ay > by || (ay == by && ax > bx)) { int t = ax; ax = bx; bx = t; t = ay; ay = by; by = t; }
+	if (ay >= E.numrows) { ay = E.numrows - 1; ax = E.row[ay].size; } // cursor can sit on the phantom line after the last one
+	if (by >= E.numrows) { by = E.numrows - 1; bx = E.row[by].size; }
+	if (ax > E.row[ay].size) ax = E.row[ay].size;
+	if (bx > E.row[by].size) bx = E.row[by].size;
+	if (ay == by && ax == bx) return 0;
+	*sx = ax; *sy = ay; *ex = bx; *ey = by;
+	return 1;
+}
+
+static int selActive() {
+	int a, b, c, d;
+	return selRange(&a, &b, &c, &d);
+}
+
+static int selCell(int filerow, int rx) { // is this render column of this row selected?
+	if (!sel_on) return 0;
+	if (filerow != sel_cache_row) {
+		int sx, sy, ex, ey;
+		sel_cache_row = filerow;
+		sel_r0 = sel_r1 = 0;
+		if (selRange(&sx, &sy, &ex, &ey) && filerow >= sy && filerow <= ey) {
+			erow *row = &E.row[filerow];
+			sel_r0 = editorRowCxToRx(row, filerow == sy ? sx : 0);
+			sel_r1 = editorRowCxToRx(row, filerow == ey ? ex : row->size);
+		}
+	}
+	return rx >= sel_r0 && rx < sel_r1;
+}
+
+static void selEmit(abuf *ab, int on) { // background on/off (the fg syntax colors keep working on top)
+	if (on) {
+		char buf[24];
+		int n = snprintf(buf, sizeof(buf), "\x1b[48;5;%dm", cfg_select_color);
+		abAppend(ab, buf, n);
+	} else abAppend(ab, "\x1b[49m", 5);
+}
+
+static char *selGet(size_t *len) { // selected text as one string, rows joined with \n
+	int sx, sy, ex, ey;
+	if (!selRange(&sx, &sy, &ex, &ey)) return NULL;
+	size_t total = 0;
+	for (int y = sy; y <= ey; y++) {
+		int a = (y == sy) ? sx : 0, b = (y == ey) ? ex : E.row[y].size;
+		total += (b - a) + (y < ey);
+	}
+	char *buf = malloc(total + 1), *p = buf;
+	for (int y = sy; y <= ey; y++) {
+		int a = (y == sy) ? sx : 0, b = (y == ey) ? ex : E.row[y].size;
+		memcpy(p, &E.row[y].chars[a], b - a);
+		p += b - a;
+		if (y < ey) *p++ = '\n';
+	}
+	*p = '\0';
+	*len = total;
+	return buf;
+}
+
+static void selDelete() { // removes the selected text, cursor lands where it started
+	int sx, sy, ex, ey;
+	if (!selRange(&sx, &sy, &ex, &ey)) { sel_on = sel_marking = 0; return; }
+	if (sy == ey) {
+		erow *r = &E.row[sy];
+		memmove(&r->chars[sx], &r->chars[ex], r->size - ex + 1);
+		r->size -= ex - sx;
+		editorUpdateRow(r);
+		E.dirty++;
+	} else { // cut the first row at sx, glue the tail of the last row on, then drop the rows in between (+ the last one)
+		erow *first = &E.row[sy], *last = &E.row[ey];
+		first->size = sx;
+		first->chars[sx] = '\0';
+		editorRowAppendString(first, last->chars + ex, last->size - ex);
+		for (int k = ey - sy; k > 0; k--) editorDelRow(sy + 1);
+		if (sy + 1 < E.numrows) editorUpdateSyntax(&E.row[sy + 1]); // comment state of whatever follows might have changed
+	}
+	E.cx = sx;
+	E.cy = sy;
+	sel_on = sel_marking = 0;
+}
+
+static void editorInsertText(const char *s, size_t len) { // raw insert (paste), no autoindent / hard wrap / tab conversion
+	if (E.cy == E.numrows) editorInsertRow(E.numrows, "", 0);
+	size_t i = 0;
+	while (i < len) {
+		size_t j = i;
+		while (j < len && s[j] != '\n') j++;
+		if (j > i) { // a run of text with no newline in it goes in as one chunk
+			erow *row = &E.row[E.cy];
+			size_t n = j - i;
+			row->chars = realloc(row->chars, row->size + n + 1);
+			memmove(&row->chars[E.cx + n], &row->chars[E.cx], row->size - E.cx + 1);
+			memcpy(&row->chars[E.cx], s + i, n);
+			row->size += n;
+			E.cx += n;
+			editorUpdateRow(row);
+			E.dirty++;
+		}
+		if (j < len) {
+			raw_insert = 1;
+			editorInsertNewline();
+			raw_insert = 0;
+		}
+		i = j + 1;
+	}
+}
+
+static void clipToTerminal() { // osc 52: <esc>]52;c;base64<bel> asks the terminal to put it in the system clipboard (works over ssh too, if the terminal allows it)
+	static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	char *o = malloc(4 * ((cliplen + 2) / 3) + 16), *p = o;
+	p += sprintf(p, "\x1b]52;c;");
+	for (size_t i = 0; i < cliplen; i += 3) {
+		unsigned int v = (unsigned char)clip[i] << 16;
+		if (i + 1 < cliplen) v |= (unsigned char)clip[i + 1] << 8;
+		if (i + 2 < cliplen) v |= (unsigned char)clip[i + 2];
+		*p++ = tbl[(v >> 18) & 63];
+		*p++ = tbl[(v >> 12) & 63];
+		*p++ = (i + 1 < cliplen) ? tbl[(v >> 6) & 63] : '=';
+		*p++ = (i + 2 < cliplen) ? tbl[v & 63] : '=';
+	}
+	*p++ = '\x07';
+	if (write(STDOUT_FILENO, o, p - o) < 0) {}
+	free(o);
+}
+
+static int editorCopy() { // returns 1 if something got copied
+	size_t len;
+	char *t = selGet(&len);
+	if (!t) {
+		editorSetStatusMessage("Nothing selected (Shift+arrows or Ctrl-b, then Ctrl-c)");
+		return 0;
+	}
+	free(clip);
+	clip = t;
+	cliplen = len;
+	if (cfg_osc52) clipToTerminal();
+	editorSetStatusMessage("Copied %zu bytes", len);
+	return 1;
+}
+
+/*** search highlight ***/
+static unsigned char *find_mask = NULL; // per render col of one row: 0 nothing, 1 a match, 2 the match we're on
+static int find_mask_cap = 0, find_mask_row = -2;
+
+static int findCell(int filerow, int rx) {
+	if (!find_q) return 0;
+	erow *row = &E.row[filerow];
+	if (filerow != find_mask_row) { // mark every match of this row once, drawing then just looks cells up
+		if (row->rsize + 1 > find_mask_cap) {
+			find_mask_cap = row->rsize + 64;
+			find_mask = realloc(find_mask, find_mask_cap);
+		}
+		memset(find_mask, 0, find_mask_cap);
+		for (char *p = strstr(row->render, find_q); p; p = strstr(p + find_qlen, find_q)) {
+			int at = (int)(p - row->render);
+			memset(find_mask + at, (filerow == find_cur_row && at == find_cur_rx) ? 2 : 1, find_qlen);
+		}
+		find_mask_row = filerow;
+	}
+	return rx < row->rsize ? find_mask[rx] : 0;
+}
+
+// background tints, one hue per syntax class so a match inside a comment doesnt look like one on a keyword. { all matches, the one we're on }
+static const unsigned char find_tint[6][2][3] = {
+	{ { 68, 74, 90 }, { 82, 90, 108 } },   // plain text: slate
+	{ { 62, 30, 84 }, { 104, 48, 140 } },  // strings: purple
+	{ { 20, 62, 68 }, { 26, 84, 92 } },    // comments: teal
+	{ { 80, 30, 34 }, { 112, 36, 44 } },   // numbers: red
+	{ { 70, 60, 18 }, { 112, 94, 22 } },   // keyword1: gold
+	{ { 24, 64, 34 }, { 34, 108, 52 } }    // keyword2: green
+};
+
+#define BG_SEL 1 // bg states: 0 none, 1 selection, 2.. = 2 + class * 2 + (1 if its the current match)
+
+static int cellBg(int filerow, int rx, int hl) { // which background this cell gets (selection beats search)
+	if (selCell(filerow, rx)) return BG_SEL;
+	int m = findCell(filerow, rx);
+	if (!m) return 0;
+	int cls = 0;
+	switch (hl) {
+		case HL_STRING: cls = 1; break;
+		case HL_COMMENT: case HL_MLCOMMENT: cls = 2; break;
+		case HL_NUMBER: cls = 3; break;
+		case HL_KEYWORD1: cls = 4; break;
+		case HL_KEYWORD2: cls = 5; break;
+	}
+	return 2 + cls * 2 + (m == 2);
+}
+
+static void bgEmit(abuf *ab, int bg) {
+	if (bg == 0) { abAppend(ab, "\x1b[49m", 5); return; }
+	if (bg == BG_SEL) { selEmit(ab, 1); return; }
+	const unsigned char *t = find_tint[(bg - 2) / 2][(bg - 2) % 2];
+	char buf[32];
+	int n = snprintf(buf, sizeof(buf), "\x1b[48;2;%d;%d;%dm", t[0], t[1], t[2]);
+	abAppend(ab, buf, n);
+}
+
+/*** soft wrap ***/
+int editorRowSegs(erow *row) { // how many screen rows a line takes when wrapped (chunks of screencols)
+	int segs = (row->rsize + E.screencols - 1) / E.screencols;
+	return segs ? segs : 1; // empty line still takes 1
+}
+
+void editorScrollWrapped() { // editorScroll() but counting in screen rows, no sideways scrolling in here
+	int cols = E.screencols;
+	E.rx = 0;
+	if (E.cy < E.numrows) E.rx = editorRowCxToRx(&E.row[E.cy], E.cx);
+	E.coloff = 0;
+
+	if (E.cy < E.rowoff) { E.rowoff = E.cy; wrap_segoff = 0; }
+	int cseg = E.rx / cols; // which chunk of its line the cursor sits in
+
+	int vrow = cseg; // cursors screen row = all the chunks of the lines above it (from rowoff) + its own chunk
+	for (int r = E.rowoff; r < E.cy && r < E.numrows; r++) vrow += editorRowSegs(&E.row[r]);
+	vrow -= wrap_segoff; // top line might only be half shown
+	while (vrow >= E.screenrows && E.rowoff < E.cy) { // cursor fell off the bottom, push the top line out
+		vrow -= editorRowSegs(&E.row[E.rowoff]) - wrap_segoff;
+		wrap_segoff = 0;
+		E.rowoff++;
+	}
+
+	if (E.rowoff == E.cy) { // cursor line is the top line, a line taller than the screen has to scroll inside itself
+		if (cseg < wrap_segoff) wrap_segoff = cseg;
+		if (cseg >= wrap_segoff + E.screenrows) wrap_segoff = cseg - E.screenrows + 1;
+		vrow = cseg - wrap_segoff;
+	}
+
+	wrap_crow = vrow;
+	wrap_ccol = E.rx % cols;
+}
+
+void editorDrawSegment(abuf *ab, erow *row, int filerow, int start, int maxlen) { // same loop as the one in editorDrawRows() but for one chunk of a line
+	int len = row->rsize - start;
+	if (len < 0) len = 0;
+	if (len > maxlen) len = maxlen;
+	char *c = row->render + start;
+	unsigned char *hl = row->hl + start;
+	int curr_color = -1;
+	int in_sel = 0;
+	for (int j = 0; j < len; j++) {
+		int want = cellBg(filerow, start + j, hl[j]);
+		if (j > 0 && iscntrl(c[j - 1])) in_sel = 0; // the ^X symbols reset every attribute, so the background has to be re-asserted after them
+		if (want != in_sel) { bgEmit(ab, want); in_sel = want; }
+		if (iscntrl(c[j])) {
+			char sym = (c[j] <= 26) ? '@' + c[j] : '?';
+			abAppend(ab, "\x1b[7m", 4);
+			abAppend(ab, &sym, 1);
+			abAppend(ab, "\x1b[m", 3);
+			if (curr_color != -1) {
+				char buf[16];
+				int clen = snprintf(buf, sizeof(buf), "\x1b[%dm", curr_color);
+				abAppend(ab, buf, clen);
+			}
+		} else if (hl[j] == HL_NORMAL) {
+			if (curr_color != -1) {
+				abAppend(ab, "\x1b[39m", 5);
+				curr_color = -1;
+			}
+			abAppend(ab, &c[j], 1);
+		} else {
+			int color = editorSyntaxToColor(hl[j]);
+			if (color != curr_color) {
+				curr_color = color;
+				char buf[16];
+				int clen = snprintf(buf, sizeof(buf), "\x1b[%dm", color);
+				abAppend(ab, buf, clen);
+			}
+			abAppend(ab, &c[j], 1);
+		}
+	}
+	if (in_sel) bgEmit(ab, 0);
+	abAppend(ab, "\x1b[39m", 5);
+}
+
+void editorDrawRowsWrapped(abuf *ab) { // editorDrawRows() but long lines carry on to the next screen row
+	int cols = E.screencols;
+	int screenrow = 0;
+	int filerow = E.rowoff;
+	int seg = wrap_segoff; // only the top line can start midway
+
+	while (screenrow < E.screenrows) {
+		if (filerow >= E.numrows) { // past the file, tildes like always (no welcome msg in here tho)
+			abAppend(ab, TILDE_COLOR "~" COLOR_RESET, strlen(TILDE_COLOR "~" COLOR_RESET));
+			abAppend(ab, "\x1b[K", 3);
+			abAppend(ab, "\r\n", 2);
+			screenrow++;
+			continue;
+		}
+		erow *row = &E.row[filerow];
+		int segs = editorRowSegs(row);
+		if (filerow == E.cy && E.rx / cols + 1 > segs) segs = E.rx / cols + 1; // cursor parked just past a full line needs its own empty row
+		for (; seg < segs && screenrow < E.screenrows; seg++, screenrow++) {
+			editorDrawSegment(ab, row, filerow, seg * cols, cols);
+			abAppend(ab, "\x1b[K", 3);
+			abAppend(ab, "\r\n", 2);
+		}
+		if (seg >= segs) { seg = 0; filerow++; } // else the screen ran out mid-line
+	}
+}
+
+void editorWrapCursor(abuf *ab) { // the normal cursor pos assumes sideways scrolling, this overrides it with the wrapped spot
+	char buf[32];
+	snprintf(buf, sizeof(buf), "\x1b[%d;%dH", wrap_crow + 1, wrap_ccol + 1 + gutter); // + the line number column
+	abAppend(ab, buf, strlen(buf));
+}
+
 /*** output ***/
 void editorScroll() {
+	if (wrap_mode == WRAP_SOFT) { editorScrollWrapped(); return; } // soft wrap does its own scrolling
 	E.rx = 0;
 	if (E.cy < E.numrows) E.rx = editorRowCxToRx(&E.row[E.cy], E.cx); // setting E.rx to its proper val
 
@@ -1063,6 +1887,7 @@ void editorScroll() {
 }
 
 void editorDrawRows(abuf *ab) { // drawing a column of tildes like vim
+	if (wrap_mode == WRAP_SOFT) { editorDrawRowsWrapped(ab); return; } // soft wrap has its own drawing
 	int row;
 	/* write(STDOUT_FILENO, "~", 1);
     	   if (row < E.screenrows - 1) {
@@ -1091,7 +1916,11 @@ void editorDrawRows(abuf *ab) { // drawing a column of tildes like vim
 			char *c = &E.row[filerow].render[E.coloff];
 			unsigned char *hl = &E.row[filerow].hl[E.coloff];
 			int curr_color = -1;
+			int in_sel = 0;
 			for (int j = 0; j < len; j++) {
+				int want = cellBg(filerow, E.coloff + j, hl[j]);
+				if (j > 0 && iscntrl(c[j - 1])) in_sel = 0; // the ^X symbols reset every attribute, so the background has to be re-asserted after them
+				if (want != in_sel) { bgEmit(ab, want); in_sel = want; }
 				if (iscntrl(c[j])) {
 					char sym = (c[j] <= 26) ? '@' + c[j] : '?';
 					abAppend(ab, "\x1b[7m", 4);
@@ -1119,6 +1948,7 @@ void editorDrawRows(abuf *ab) { // drawing a column of tildes like vim
 					abAppend(ab, &c[j], 1);
 				}
 			}
+			if (in_sel) bgEmit(ab, 0);
 			abAppend(ab, "\x1b[39m", 5);
 		}					
 		abAppend(ab, "\x1b[K", 3); //  K - erase in line default 0: erases right of the cursor line, 1: erases left of the cursor line, 2: erases the whole line
@@ -1126,12 +1956,49 @@ void editorDrawRows(abuf *ab) { // drawing a column of tildes like vim
 	}
 }	
 
+void editorDrawRowsNumbered(abuf *ab) { // runs the normal row drawing into a scratch buffer, then glues the line number column onto each row
+	if (!gutter) { editorDrawRows(ab); return; }
+	abuf tmp = ABUF_INIT;
+	editorDrawRows(&tmp);
+	if (!tmp.b) return;
+
+	int *map = malloc(sizeof(int) * (E.screenrows + 1)); // screen row -> the file row that STARTS there (-1 = blank gutter, tildes & wrapped continuations)
+	if (wrap_mode == WRAP_SOFT) { // same walk editorDrawRowsWrapped() does
+		int cols = E.screencols, filerow = E.rowoff, seg = wrap_segoff, sr = 0;
+		while (sr < E.screenrows) {
+			if (filerow >= E.numrows) { map[sr++] = -1; continue; }
+			int segs = editorRowSegs(&E.row[filerow]);
+			if (filerow == E.cy && E.rx / cols + 1 > segs) segs = E.rx / cols + 1;
+			for (; seg < segs && sr < E.screenrows; seg++, sr++) map[sr] = (seg == 0) ? filerow : -1;
+			if (seg >= segs) { seg = 0; filerow++; }
+		}
+	} else for (int r = 0; r < E.screenrows; r++) map[r] = (E.rowoff + r < E.numrows) ? E.rowoff + r : -1;
+
+	char *p = tmp.b, *end = tmp.b + tmp.len;
+	for (int r = 0; r < E.screenrows && p < end; r++) {
+		char buf[64];
+		int n;
+		if (map[r] >= 0) {
+			int iscur = (map[r] == E.cy);
+			int num = (cfg_linenums == 2 && !iscur) ? abs(map[r] - E.cy) : map[r] + 1; // relative mode keeps the real number on the cursor line
+			n = snprintf(buf, sizeof(buf), "\x1b[38;5;%dm%*d \x1b[0m", iscur ? cfg_curline_color : cfg_linenum_color, gutter - 1, num);
+		} else n = snprintf(buf, sizeof(buf), "%*s", gutter, "");
+		abAppend(ab, buf, n);
+		char *nl = memchr(p, '\n', end - p); // every row ends with \r\n
+		size_t chunk = nl ? (size_t)(nl - p) + 1 : (size_t)(end - p);
+		abAppend(ab, p, chunk);
+		p += chunk;
+	}
+	free(map);
+	abFree(&tmp);
+}
+
 void editorDrawStatusBar(struct abuf *ab) { // status bar at the bottom
 	abAppend(ab, "\x1b[7m", 4); // switch to inverted colors. m - select graphic rendition (1 - bold, 4 - underscore, 5 - blink, 7 - inverted colors, default 0 - clears all attributes)
 	
 	char status[80], rstatus[80];
 	int len = snprintf(status, sizeof(status), "%.20s - %d lines %s", E.filename ? E.filename : "[No Name]", E.numrows, E.dirty ? "(modified)" : " ");
-	int rlen = snprintf(rstatus, sizeof(rstatus), "%s%s | %d/%d", mdIsMarkdown() ? (md_on ? "Ctrl-p = edit | " : "Ctrl-p = preview | ") : "", md_on? "preview" : E.syntax ? E.syntax->filetype : "no ft", E.cy + 1, E.numrows);
+	int rlen = snprintf(rstatus, sizeof(rstatus), "%s%s%s | %d/%d", find_status, mdIsMarkdown() ? (md_on ? "Ctrl-p = edit | " : "Ctrl-p = preview | ") : "", md_on? "preview" : E.syntax ? E.syntax->filetype : "no ft", E.cy + 1, E.numrows);
 	if (len > E.screencols) len = E.screencols;
 	abAppend(ab, status, len);
 
@@ -1162,6 +2029,9 @@ void editorRefreshScreen() { // clearing the screen
 	write(STDOUT_FILENO, "\x1b[H", 3); // repositioning to top-left corner to draw the editor interface. H - cursor position, 2 arg: row no & col no(centre for 80x24 will be <esc>[12;40H).
 	write(STDOUT_FILENO, "\x1b[H", 3); 
 	editorDrawRows(); */
+	editorUpdateGutter(); // line number column eats into screencols
+	sel_cache_row = -2; // selection math is cached per row, new frame = fresh cache
+	find_mask_row = -2; // same for the search matches
 	if (!md_on) editorScroll();
 
 	abuf ab = ABUF_INIT;
@@ -1170,17 +2040,20 @@ void editorRefreshScreen() { // clearing the screen
 	// abAppend(&ab, "\x1b[2J", 4); opting to clear each line as we redraw them
         abAppend(&ab, "\x1b[H", 3);		
 	
-	if (md_on) mdDrawRows(&ab); // preview mode draws the formatted markdown
-	else editorDrawRows(&ab);
+	if (md_on) { E.screencols = term_cols; mdDrawRows(&ab); } // preview mode draws the formatted markdown (full width, no gutter in there)
+	else editorDrawRowsNumbered(&ab);
+	E.screencols = term_cols; // status bar & message bar span the whole terminal
 	editorDrawStatusBar(&ab);
 	editorDrawBar(&ab);
+	E.screencols = term_cols - gutter; // back to the text width for scrolling & hard wrap
 
 	if (!md_on) { // no cursor in preview since we cant type there
 		char buf[32];
-		snprintf(buf, sizeof(buf), "\x1b[%d;%dH", (E.cy - E.rowoff) + 1, (E.rx - E.coloff) + 1); // terminal uses 1-based indexing hence + 1
+		snprintf(buf, sizeof(buf), "\x1b[%d;%dH", (E.cy - E.rowoff) + 1, (E.rx - E.coloff) + 1 + gutter); // terminal uses 1-based indexing hence + 1
 		abAppend(&ab, buf, strlen(buf));
 		abAppend(&ab, "\x1b[?25h", 6); // h - set mode, l - reset mode
 	}
+	if (!md_on && wrap_mode == WRAP_SOFT) editorWrapCursor(&ab); // later pos wins, so this beats the one above
 
 	write(STDOUT_FILENO, ab.b, ab.len);
 	abFree(&ab);
@@ -1264,11 +2137,46 @@ void editorMoveCursor(int key) { // alowing user to move the cursor using wasd
 	if (E.cx > rowlen) E.cx = rowlen;	
 }
 
+void editorSelectMove(int c) { // shift+arrows: anchor where the cursor was, then just move it
+	if (!sel_on) { sel_on = 1; sel_ax = E.cx; sel_ay = E.cy; }
+	switch (c) {
+		case SEL_LEFT: editorMoveCursor(ARROW_LEFT); break;
+		case SEL_RIGHT: editorMoveCursor(ARROW_RIGHT); break;
+		case SEL_UP: editorMoveCursor(ARROW_UP); break;
+		case SEL_DOWN: editorMoveCursor(ARROW_DOWN); break;
+		case SEL_HOME: E.cx = 0; break;
+		case SEL_END: if (E.cy < E.numrows) E.cx = E.row[E.cy].size; break;
+	}
+}
+
+int editorSelectPre(int c) { // runs before every key, returns 1 if the key got used up here
+	if (c == '\x1b') { sel_on = sel_marking = 0; return 0; }
+	if (c == CTRL_KEY('f')) { sel_on = sel_marking = 0; return 0; } // search jumps the cursor around, selection would stretch with it
+	if (c >= ARROW_LEFT && c <= END_KEY) { // plain movement drops the selection (unless Ctrl-b mark mode)
+		if (!sel_marking) sel_on = 0;
+		return 0;
+	}
+	if (!sel_on) return 0;
+	if (c == BACKSPACE || c == CTRL_KEY('h') || c == DEL_KEY) { // nukes the selection and thats it
+		if (selActive()) { selDelete(); return 1; }
+		sel_on = sel_marking = 0;
+		return 0;
+	}
+	if (c == '\r' || c == '\t' || c < 0 || (c >= 32 && c < 127)) { // typing replaces the selection
+		if (selActive()) selDelete();
+		else sel_on = sel_marking = 0;
+	}
+	return 0;
+}
+
 void editorProcessKeypress() { // mapping keypresses to editor operations
-	static int quit_times = SLIM_QUIT_TIMES;
+	static int quit_times = -1; // real value comes from the rc file so it cant be a static initializer
+	if (quit_times < 0) quit_times = SLIM_QUIT_TIMES;
 
 	int c = editorReadKey();
 	if (mdHandleKey(c)) return;
+	if (c >= SEL_LEFT && c <= SEL_END) { editorSelectMove(c); quit_times = SLIM_QUIT_TIMES; return; }
+	if (editorSelectPre(c)) { quit_times = SLIM_QUIT_TIMES; return; }
 
 	switch (c) {
 		case '\r': // Enter key
@@ -1312,6 +2220,7 @@ void editorProcessKeypress() { // mapping keypresses to editor operations
 		case BACKSPACE:
 		case CTRL_KEY('h'):
 		case DEL_KEY:
+			if (c != DEL_KEY) editorSoftBackspace(); // inside an indent this eats the extra spaces first (del key stays 1 char)
 			if (c == DEL_KEY) editorMoveCursor(ARROW_RIGHT);
 			editorDelChar();
 			break;
@@ -1321,6 +2230,74 @@ void editorProcessKeypress() { // mapping keypresses to editor operations
 		case ARROW_RIGHT:
 			editorMoveCursor(c);
 			break;
+		case '\t': // Tab key (same byte as Ctrl-i)
+			editorInsertTab();
+			break;
+		case CTRL_KEY('t'): // soft tabs <-> real tabs
+			opt_sess.v[O_SOFT_TABS] = !soft_tabs;
+			editorSetStatusMessage("Tab key: %s", soft_tabs ? "spaces" : "real tabs");
+			break;
+		case CTRL_KEY('o'): // handy to turn off when pasting or you get a staircase
+			opt_sess.v[O_AUTO_INDENT] = !auto_indent;
+			editorSetStatusMessage("Auto indent: %s", auto_indent ? "on" : "off");
+			break;
+		case CTRL_KEY('w'): // off -> soft -> hard -> off
+			opt_sess.v[O_WRAP] = (wrap_mode + 1) % 3;
+			wrap_segoff = 0;
+			editorSetStatusMessage("Wrap: %s", wrap_mode == WRAP_SOFT ? "soft" : wrap_mode == WRAP_HARD ? "hard" : "off");
+			break;
+		case CTRL_KEY('c'): // copy
+			editorCopy();
+			break;
+		case CTRL_KEY('x'): // cut
+			if (editorCopy()) selDelete();
+			break;
+		case CTRL_KEY('v'): // paste (our own clipboard, Ctrl-Shift-V from the terminal also works)
+			if (!clip) { editorSetStatusMessage("Clipboard is empty"); break; }
+			if (selActive()) selDelete();
+			sel_on = sel_marking = 0;
+			editorInsertText(clip, cliplen);
+			editorSetStatusMessage("Pasted %zu bytes", cliplen);
+			break;
+		case CTRL_KEY('a'): // select all
+			if (E.numrows) {
+				sel_on = 1; sel_ax = 0; sel_ay = 0;
+				E.cy = E.numrows - 1;
+				E.cx = E.row[E.cy].size;
+			}
+			break;
+		case CTRL_KEY('b'): // mark mode for terminals that eat shift+arrows
+			if (sel_marking) { sel_on = sel_marking = 0; editorSetStatusMessage("Mark cleared"); }
+			else {
+				sel_on = sel_marking = 1; sel_ax = E.cx; sel_ay = E.cy;
+				editorSetStatusMessage("Mark set | arrows extend | Ctrl-c copy | Ctrl-x cut | Esc cancels");
+			}
+			break;
+		case CTRL_KEY('n'): // line numbers off -> on -> relative
+			cfg_linenums = (cfg_linenums + 1) % 3;
+			editorSetStatusMessage("Line numbers: %s", cfg_linenums == 2 ? "relative" : cfg_linenums ? "on" : "off");
+			break;
+		case PASTE_START: { // terminal pasted something (Ctrl-Shift-V), swallow it up to the end marker and drop it in raw
+			size_t cap = 256, len = 0;
+			int prev = 0;
+			char *pb = malloc(cap);
+			while (1) {
+				int k = editorReadKey();
+				if (k == PASTE_END) break;
+				if (k >= 1000 || k == '\x1b' || k == 0) continue; // stray escape sequences inside the paste
+				if (k == '\n' && prev == '\r') { prev = k; continue; } // crlf, only keep one newline
+				prev = k;
+				if (k == '\r') k = '\n';
+				if (len + 1 >= cap) { cap *= 2; pb = realloc(pb, cap); }
+				pb[len++] = (char)k;
+			}
+			if (selActive()) selDelete();
+			sel_on = sel_marking = 0;
+			editorInsertText(pb, len);
+			free(pb);
+			editorSetStatusMessage("Pasted %zu bytes", len);
+			break;
+		}
 		case CTRL_KEY('l'):
 		case '\x1b':
 			break;
@@ -1365,11 +2342,16 @@ void initEditor() { // initializing all fields in E struct
 }
 
 int main(int argc, char *argv[]) {
+	cfgLoadAll(); // rc file first, tab stop & co have to be known before the file gets read in
 	enableRawDawg();
+	if (write(STDOUT_FILENO, "\x1b[?2004h", 8) < 0) {} // bracketed paste on, so a terminal paste arrives as one block instead of fake keypresses
+	atexit(disableBracketedPaste);
 	initEditor();
 	if (argc >= 2) editorOpen(argv[1]); // if user passed a filename as cmd line arg, we check it like this and pass it the filename. no arg - blank file
 		
 	editorSetStatusMessage("HELP: Ctrl-s = Save | Ctrl-q = Quit | Ctrl-f = Find%s", mdIsMarkdown() ? " | Ctrl-p = Preview" : "");
+
+	if (cfg_err[0]) editorSetStatusMessage("%s", cfg_err); // rc file complained, matters more than the help line
 
 	while (1) {
 		editorRefreshScreen();

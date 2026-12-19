@@ -2,10 +2,10 @@
 
 the whole stack, built from scratch in C. no ncurses, no readline, no dependencies, just syscalls.
 
-| folder    | what                                              | status               |
-| --------- | ------------------------------------------------- | -------------------- |
-| `editor/` | **slim**, a terminal text editor                  | works, still growing |
-| `shell/`  | **katsh**, a shell that will host slim            | in progress          |
+| folder    | what                                                               | status               |
+| --------- | ------------------------------------------------------------------ | -------------------- |
+| `editor/` | **slim**, a terminal text editor (configurable through `~/.slimrc`) | works, still growing |
+| `shell/`  | **katsh**, a shell that will host slim                             | in progress          |
 
 ## get it
 
@@ -14,6 +14,8 @@ ubuntu / debian (amd64), installs slim:
 ```bash
 curl -fsSL https://zoronewbie00.github.io/katzi/setup.sh | sudo bash
 ```
+
+slim reads an optional `~/.slimrc` (tabs, line numbers, wrapping, colors..), see [editor/README.md](editor/README.md#config).
 
 or build from source:
 

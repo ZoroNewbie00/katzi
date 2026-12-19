@@ -8,5 +8,7 @@ license: "MIT"
 contents:
   - src: ./editor/slim
     dst: /usr/bin/slim
+  - src: ./editor/slimrc.example
+    dst: /usr/share/doc/slim-editor/slimrc.example
   - src: ./LICENSE
     dst: /usr/share/doc/slim-editor/copyright

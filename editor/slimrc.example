@@ -1,0 +1,41 @@
+# slim config, copy to ~/.slimrc (global) and/or ./.slimrc (per project, loaded on top)
+# SLIMRC=/some/path overrides both. format: key = value, # starts a comment
+# a bad line doesnt break anything, slim just shows the first complaint in the status bar on startup
+
+# ---- display ----
+tab_stop = 8             # how wide a real \t is drawn (1-16), was SLIM_TAB_STOP
+line_numbers = on        # off | on | relative (relative keeps the real number on the cursor line). Ctrl-n cycles at runtime
+linenum_color = 240      # 256 color index for the numbers
+curline_color = 214      # same, for the number of the line the cursor is on
+select_color = 24        # 256 color index for the selection background
+
+# ---- behaviour ----
+quit_times = 3           # extra Ctrl-q presses needed on a modified file (0-20), was SLIM_QUIT_TIMES
+osc52 = on               # Ctrl-c / Ctrl-x also push the text to the system clipboard through the terminal
+
+# ---- the stuff below can also go in a [filetype] section ----
+soft_tabs = on           # Tab key inserts spaces instead of \t, Backspace in an indent eats a whole stop. Ctrl-t flips it
+indent_width = 4         # spaces per Tab press (1-16)
+auto_indent = on         # new line copies the indent above. Ctrl-o flips it
+wrap = off               # off | soft | hard. Ctrl-w cycles it
+wrap_col = 0             # hard wrap column, 0 = screen width (try 80)
+
+# ---- syntax colors: black red green yellow blue magenta cyan white, bright_<any of those>, or default ----
+# color_string = magenta
+# color_comment = cyan
+# color_number = red
+# color_keyword1 = yellow
+# color_keyword2 = green
+
+# ---- per filetype overrides, names are the ones in the status bar (c python javascript java go shell rust) ----
+# [global] or [*] goes back to the global part
+[go]
+soft_tabs = off          # gofmt wants real tabs
+
+[python]
+indent_width = 4
+
+[rust]
+indent_width = 4
+wrap = hard
+wrap_col = 100
