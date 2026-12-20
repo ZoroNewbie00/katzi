@@ -16,8 +16,10 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Compile slim
-        run: make -C editor
+      - name: Compile and test
+        run: |
+          make
+          make test
 
       - name: Extract version
         id: ver

@@ -30,12 +30,10 @@ make && ./slim file.c
 | `Ctrl-C` / `Ctrl-X` | copy / cut the selection                                                           |
 | `Ctrl-V`            | paste (typing or backspace over a selection replaces / deletes it, `Esc` drops it) |
 | `Ctrl-T`            | tab key: spaces <-> real tabs                                                      |
-| `Ctrl-O`            | auto indent on / off                                                               |
+| `Ctrl-O`            | auto indent on / off (see below)                                                   |
 | `Ctrl-W`            | wrap: off -> soft -> hard                                                          |
 | `Ctrl-N`            | line numbers: on -> relative -> off                                                |
 
-## config
-
-everything is configurable through a `~/.slimrc` (tabs, indent, wrapping, line numbers, colors, per language overrides). a commented example lives in [`slimrc.example`](slimrc.example).
+everything is configurable through a `~/.slimrc` (tabs, indents, wrappings, line numbers, colors, per language overrides). a commented example lives in [`slimrc.example`](slimrc.example).
 
 syntax highlighting for C, python, js / ts, java, go, shell and rust. incremental search. markdown preview. that's all for now.

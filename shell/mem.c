@@ -33,3 +33,31 @@ char *ksh_strndup(const char *s, size_t n) { // copying n chars + adding the '\0
 char *ksh_strdup(const char *s) {
 	return ksh_strndup(s, strlen(s));
 }
+
+/*** string lists ***/
+void strlist_add(StrList *l, char *s) {
+	if (l->n + 2 > l->cap) { // +2 = this one + the NULL at the end
+		l->cap = l->cap ? l->cap * 2 : 8;
+		l->v = ksh_realloc(l->v, l->cap * sizeof(char *));
+	}
+	l->v[l->n++] = s;
+	l->v[l->n] = NULL;
+}
+
+char **strlist_take(StrList *l) {
+	if (!l->v) { // never added anything, still need a valid array with just the NULL
+		l->v = ksh_malloc(sizeof(char *));
+		l->v[0] = NULL;
+	}
+	char **v = l->v;
+	l->v = NULL;
+	l->n = l->cap = 0;
+	return v;
+}
+
+void strlist_free(StrList *l) {
+	for (size_t i = 0; i < l->n; i++) ksh_free(l->v[i]);
+	ksh_free(l->v);
+	l->v = NULL;
+	l->n = l->cap = 0;
+}

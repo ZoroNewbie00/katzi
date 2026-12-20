@@ -1,4 +1,5 @@
 /*** includes ***/
+#include <limits.h> // PATH_MAX
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,10 +12,14 @@
 #define PS1 "\x1b[38;2;99;102;241m~ \x1b[39m" // indigo ~, then 39 = back to the default color
 #define PS2 "> " // show when a command isnt finished yet
 
+extern char **environ;
+
 /*** data ***/
 int interactive;    // input - human typing or coming from a pipe/file
 int last_status;    // exit status of the last cmd, 0 = all good, anything else = smth went wrong
 int should_exit;    // exit builtin flips this so the loop can wrap up cleanly
+int shell_pid;      // $$
+int bg_pid;         // $!
 static int show_ast; // `./ksh --ast` prints the tree of every command to stderr before running it
 
 /*** read, lex, parse, exec ***/
@@ -117,6 +122,13 @@ int main(int argc, char **argv) {
 		if (strcmp(argv[i], "--ast") == 0) show_ast = 1;
 
 	interactive = isatty(STDIN_FILENO); // isatty - is stdin an actual terminal?
+	shell_pid = getpid(); // saving it once, $$ in a subshell is still the MAIN shell's pid
+	vars_init(environ); // the env we were started with becomes our exported variables
+	params_init(argv[0]); // $0
+	if (!var_get("PWD")) { // some launchers dont set it
+		char cwd[PATH_MAX];
+		if (getcwd(cwd, sizeof(cwd))) var_set("PWD", cwd, 1);
+	}
 
 	if (interactive) {
 		// signals are the kernel's way of tapping a process on the shoulder. Ctrl-C (SIGINT), Ctrl-\ (SIGQUIT) & Ctrl-Z (SIGTSTP)

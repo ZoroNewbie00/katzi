@@ -18,7 +18,7 @@
 
 /*** defines ***/
 #define CTRL_KEY(k) ((k) & 0x1f) // strips upper 3 bits of char to 0 (emulating what Ctrl + wtv does)
-#define SLIM_VERSION "1.0.6"
+#define SLIM_VERSION "1.1.0"
 #define SLIM_TAB_STOP 8
 #define SLIM_QUIT_TIMES 3
 #define HL_HIGHLIGHT_NUMBERS (1<<0)
@@ -278,7 +278,7 @@ static int cfgColorName(const char *v) { // name -> ansi code (30-37, bright 90-
 static int cfgParseOpt(struct optset *o, const char *k, const char *v) { // the per filetype capable ones. 1 ok, 0 unknown key, -1 bad value
 	int n;
 	if (!strcmp(k, "soft_tabs")) { n = cfgBool(v); if (n < 0) return -1; o->v[O_SOFT_TABS] = n; return 1; }
-	if (!strcmp(k, "auto_indent")) { n = cfgBool(v); if (n < 0) return -1; o->v[O_AUTO_INDENT] = n; return 1; }
+	if (!strcmp(k, "auto_indent")) { n = ciEq(v, "keep") ? 2 : cfgBool(v); if (n < 0) return -1; o->v[O_AUTO_INDENT] = n; return 1; } // 1 on (smart), 2 keep (only copies the indent above), 0 off
 	if (!strcmp(k, "indent_width")) { if (!cfgInt(v, 1, 16, &n)) return -1; o->v[O_INDENT_WIDTH] = n; return 1; }
 	if (!strcmp(k, "wrap_col")) { if (!cfgInt(v, 0, 500, &n)) return -1; o->v[O_WRAP_COL] = n; return 1; }
 	if (!strcmp(k, "wrap")) {
@@ -552,7 +552,7 @@ int is_separator(int c) {
 }	
 
 void editorUpdateSyntax(erow *row) {
-	row->hl = realloc(row->hl, row->rsize);
+	row->hl = realloc(row->hl, row->rsize + 1); // +1 so an empty row doesnt turn into realloc(p, 0) = NULL, which memset then trips over
 	memset(row->hl, HL_NORMAL, row->rsize);
 
 	if (E.syntax == NULL) return;
@@ -811,24 +811,399 @@ void editorRowDelChar(erow *row, int at) {
 	E.dirty++;
 }
 
+/*** smart indent ***/
+// auto indent used to only copy the line above, which is why a { never indented anything. this is the vscode-ish version.
+// on Enter it works out what the new line should look like:
+//   - copies the indent above, then +1 level after an opening { ( [ (python: a :, c style langs: case x:)
+//   - Enter between a pair like {|} puts the closer on its own line and the cursor in the middle, indented
+//   - a closing bracket thats left over on the new line gets pulled back out one level
+//   - a braceless if / else / for / while only indents the ONE line after it, then it goes back out
+//   - inside a /* comment the next line starts with a * (and a lone */ drops back under the /)
+//   - python: after return / pass / break / continue / raise the next line goes back out
+// while typing, a } ) ] that starts a line snaps to the indent of the line its bracket was opened on,
+// python's else: elif: except: finally: snap to their if / try, and case x: / default: step back out under their switch
+// the indent unit is guessed from the file itself (tabs, or the most common step between lines), the rc settings are just the fallback
+// auto_indent = keep in the rc file gets the old copy-only behaviour back, off turns it all off
+
+static int auto_ws_row = -1, auto_ws_len = 0; // the row autoindent just filled with nothing but whitespace. Enter on it again wipes that whitespace, so no trailing spaces pile up
+static int indent_keep_only = 0; // hard wrap sets this, wrapping prose shouldnt add levels after a {
+
+static int isWs(int c) { return c == ' ' || c == '\t'; }
+static int isWord(int c) { return isalnum((unsigned char)c) || c == '_'; }
+static int ftIs(const char *name) { return E.syntax && !strcmp(E.syntax->filetype, name); }
+static int langStmt() { return ftIs("c") || ftIs("java") || ftIs("javascript"); } // braceless if (x) one-liners exist here
+static int langCase() { return langStmt() || ftIs("go"); } // switch / case labels
+
+static int leadLen(const erow *r) { // how many chars of leading whitespace
+	int n = 0;
+	while (n < r->size && isWs(r->chars[n])) n++;
+	return n;
+}
+
+static int blankRow(const erow *r) {
+	return leadLen(r) == r->size;
+}
+
+static int indentCols(const erow *r) { // same whitespace but measured in screen columns (a tab jumps to the next stop)
+	int cols = 0;
+	for (int j = 0; j < r->size && isWs(r->chars[j]); j++)
+		cols += (r->chars[j] == '\t') ? SLIM_TAB_STOP - (cols % SLIM_TAB_STOP) : 1;
+	return cols;
+}
+
+static int wordAt(const char *s, int n, int i, const char *w) { // the whole word w starts at s[i]
+	int wl = (int)strlen(w);
+	return i + wl <= n && !strncmp(s + i, w, wl) && (i + wl == n || !isWord(s[i + wl]));
+}
+
+static int findStr(const char *s, int n, const char *w) { // is w anywhere in s[0..n)
+	int wl = (int)strlen(w);
+	for (int i = 0; i + wl <= n; i++) if (!strncmp(s + i, w, wl)) return 1;
+	return 0;
+}
+
+static int codeLen(const char *s, int n) { // length of s[0..n) without a trailing // comment & trailing spaces, quotes are skipped so a // inside a string doesnt count
+	const char *scs = E.syntax ? E.syntax->singleline_comment_start : NULL;
+	int scs_len = scs ? (int)strlen(scs) : 0, end = n;
+	char q = 0;
+
+	for (int i = 0; i < n; i++) {
+		if (q) { if (s[i] == '\\') i++; else if (s[i] == q) q = 0; continue; }
+		if (s[i] == '"' || (s[i] == '\'' && !ftIs("rust")) || (s[i] == '`' && ftIs("javascript"))) { q = s[i]; continue; } // rust's 'a lifetimes arent quotes
+		if (scs_len && i + scs_len <= n && !strncmp(s + i, scs, scs_len)) { end = i; break; }
+	}
+	while (end > 0 && isWs(s[end - 1])) end--;
+	return end;
+}
+
+static int parensBalanced(const char *s, int n) {
+	int d = 0;
+	char q = 0;
+	for (int i = 0; i < n; i++) {
+		if (q) { if (s[i] == '\\') i++; else if (s[i] == q) q = 0; continue; }
+		if (s[i] == '"' || s[i] == '\'') q = s[i];
+		else if (s[i] == '(') d++;
+		else if (s[i] == ')' && --d < 0) return 0;
+	}
+	return d == 0;
+}
+
+static int stmtHeader(const char *s, int n) { // `if (x)` `else` `for (..)` `while (..)` `do` with no { yet, so only the NEXT line is their body
+	int i = 0;
+	while (i < n && (isWs(s[i]) || s[i] == '}')) i++; // `} else` counts too
+	s += i;
+	n -= i;
+	if (wordAt(s, n, 0, "else")) {
+		s += 4;
+		n -= 4;
+		while (n > 0 && isWs(*s)) { s++; n--; }
+		if (n == 0) return 1; // a bare else
+	}
+	if (n == 2 && wordAt(s, n, 0, "do")) return 1;
+	if (!(wordAt(s, n, 0, "if") || wordAt(s, n, 0, "for") || wordAt(s, n, 0, "while"))) return 0;
+	return s[n - 1] == ')' && parensBalanced(s, n); // `if (a &&` isnt done yet, & `while (x);` already has its body
+}
+
+static int opensBlock(const char *s, int n) { // s[0..n) = the code of a line (no indent, no trailing comment). does the NEXT line go one level deeper?
+	if (n <= 0) return 0;
+	char last = s[n - 1];
+	if (last == '{' || last == '(' || last == '[') return 1;
+	if (ftIs("python")) return last == ':';
+	if (langCase() && last == ':') return wordAt(s, n, 0, "case") || wordAt(s, n, 0, "default");
+	if (langStmt()) return stmtHeader(s, n);
+	return 0;
+}
+
+static int pyDedent(const char *s, int n) { // python statements that end a block, the next line goes back out
+	return wordAt(s, n, 0, "return") || wordAt(s, n, 0, "pass") || wordAt(s, n, 0, "break") || wordAt(s, n, 0, "continue") || wordAt(s, n, 0, "raise");
+}
+
+static const char *indentUnit() { // what ONE level looks like in this file: "\t" or some spaces
+	static char u[24];
+	int tabs = 0, spaced = 0, prev = 0, hist[9] = { 0 };
+
+	for (int i = 0; i < E.numrows && i < 2000; i++) { // like vscode's detectIndentation, tabs vs spaces first, then the most common step between neighbouring lines
+		const erow *r = &E.row[i];
+		int n = leadLen(r);
+		if (n == r->size) continue; // blank
+		if (r->chars[0] == '\t') { tabs++; continue; }
+		if (n > 0) spaced++;
+		int d = n > prev ? n - prev : prev - n;
+		if (d >= 2 && d <= 8) hist[d]++;
+		prev = n;
+	}
+
+	if (tabs > spaced) return "\t";
+	if (spaced > tabs) {
+		int best = 0, bestn = 0;
+		static const int cand[] = { 4, 2, 3, 8 }; // listed in the order that wins ties
+		for (int k = 0; k < 4; k++) if (hist[cand[k]] > bestn) { best = cand[k]; bestn = hist[cand[k]]; }
+		if (best) { memset(u, ' ', best); u[best] = '\0'; return u; }
+	}
+	if (!soft_tabs) return "\t"; // nothing to learn from (empty file), so the rc file decides
+	int w = SLIM_INDENT_WIDTH;
+	memset(u, ' ', w);
+	u[w] = '\0';
+	return u;
+}
+
+static void dropUnit(char *ind, const char *unit) { // one level less, in place
+	int n = (int)strlen(ind), ul = (int)strlen(unit);
+	if (n >= ul && !strcmp(ind + n - ul, unit)) { ind[n - ul] = '\0'; return; }
+	if (n > 0 && ind[n - 1] == '\t') { ind[n - 1] = '\0'; return; }
+	int k = 0;
+	while (k < ul && k < n && ind[n - 1 - k] == ' ') k++;
+	ind[n - k] = '\0';
+}
+
+static char *copyRowIndent(const erow *r, int n) { // the first n chars of r, with room to grow
+	char *s = malloc(n + 40);
+	memcpy(s, r->chars, n);
+	s[n] = '\0';
+	return s;
+}
+
+// works out the whitespace (& comment star) the new line should start with. ai = the line the cursor just left, only the part
+// LEFT of the cursor is still in it. R = the text that moved down to the new line. *pair gets set for the {|} case
+static char *smartIndent(int ai, const char *R, int rlen, char **pair) {
+	const erow *above = &E.row[ai];
+	const char *L = above->chars;
+	int llen = above->size, lead = leadLen(above), r0 = 0;
+	const char *unit = indentUnit();
+	char *ind = copyRowIndent(above, lead);
+	*pair = NULL;
+
+	while (r0 < rlen && isWs(R[r0])) r0++;
+	int rcloser = r0 < rlen && strchr("}])", R[r0]);
+	int rcmt_end = r0 + 1 < rlen && R[r0] == '*' && R[r0 + 1] == '/';
+	int in_cmt = ai > 0 && E.row[ai - 1].hl_open_comment; // the line above started inside a /* */
+
+	// /* comments: keep the stars going
+	if (E.syntax && E.syntax->multiline_comment_start && !strcmp(E.syntax->multiline_comment_start, "/*")) {
+		const char *t = L + lead;
+		int tn = llen - lead;
+		const char *star = NULL;
+		if (in_cmt && !findStr(t, tn, "*/")) star = (tn > 0 && t[0] == '*') ? "* " : "";
+		else if (tn >= 2 && t[0] == '/' && t[1] == '*' && !findStr(t + 2, tn - 2, "*/")) star = " * ";
+		else if (in_cmt && tn >= 1 && t[0] == '*') { // that line closed the comment (the */ is in it), so the next one goes back out under the /
+			if (lead > 0 && ind[lead - 1] == ' ') ind[lead - 1] = '\0';
+			return ind;
+		}
+		if (star) {
+			if (rcmt_end) { // /**|*/ : the closing */ drops to its own line
+				int pl = lead + 4 + rlen;
+				*pair = malloc(pl + 2);
+				snprintf(*pair, pl + 2, "%.*s%s%s", lead, L, star[0] == ' ' ? " " : "", R + r0);
+			}
+			strcat(ind, star);
+			return ind;
+		}
+	}
+
+	// code: indent after an opener
+	const char *code = L + lead;
+	int cn = codeLen(L, llen) - lead;
+	if (cn < 0) cn = 0;
+	int opens = 0;
+
+	if (!in_cmt) {
+		if (opensBlock(code, cn)) { strcat(ind, unit); opens = 1; }
+		else if (ftIs("python") && pyDedent(code, cn)) dropUnit(ind, unit);
+		else if (langStmt()) { // the body of a braceless if / else / for / while was just typed, so we go back out to where the header is
+			int cur = ai, k = ai - 1;
+			for (;;) {
+				while (k >= 0 && blankRow(&E.row[k])) k--;
+				if (k < 0) break;
+				const erow *pr = &E.row[k];
+				int pl = leadLen(pr), pn = codeLen(pr->chars, pr->size) - pl;
+				if (pn <= 0 || !stmtHeader(pr->chars + pl, pn) || indentCols(pr) >= indentCols(&E.row[cur])) break;
+				free(ind);
+				ind = copyRowIndent(pr, pl);
+				cur = k;
+				k--;
+			}
+		}
+	}
+
+	// a closing bracket sitting right of the cursor
+	if (rcloser) {
+		char last = cn > 0 ? code[cn - 1] : 0;
+		int paired = opens && ((last == '{' && R[r0] == '}') || (last == '(' && R[r0] == ')') || (last == '[' && R[r0] == ']'));
+		if (paired) { // {|} : the closer gets its own line at the indent we started from
+			int pl = lead + rlen;
+			*pair = malloc(pl + 2);
+			snprintf(*pair, pl + 2, "%.*s%s", lead, L, R + r0);
+		} else dropUnit(ind, unit); // `foo();|}` the } goes out one level
+	}
+	return ind;
+}
+
+void editorAutoIndent() { // runs right after a new line shows up at E.cy. the line above it (E.cy - 1) is the left half of the split, the new one holds the right half
+	if (raw_insert || !auto_indent || E.cy == 0) return;
+	int ai = E.cy - 1;
+	erow *above = &E.row[ai], *cur = &E.row[E.cy];
+	int lead = leadLen(above);
+	int wipe = ai == auto_ws_row && above->size == auto_ws_len && lead == above->size && cur->size == 0; // the whitespace we left there and nobody typed on
+	char *ind, *pair = NULL;
+
+	if (indent_keep_only || auto_indent == 2 || (lead == above->size && cur->size > 0)) {
+		ind = copyRowIndent(above, lead); // the old behaviour: copy the exact chars so tabs stay tabs. also used when Enter lands inside the indent, the right half keeps its own whitespace
+	} else {
+		char *R = strdup(cur->chars);
+		int rlen = cur->size, r0 = 0;
+		ind = smartIndent(ai, R, rlen, &pair);
+		while (r0 < rlen && isWs(R[r0])) r0++;
+		for (int j = 0; j < r0; j++) editorRowDelChar(cur, 0); // the moved text starts clean, the indent comes from us
+		if (pair) { cur->size = 0; cur->chars[0] = '\0'; editorUpdateRow(cur); } // its whole content moves to the pair line
+		free(R);
+	}
+
+	int n = (int)strlen(ind);
+	for (int j = 0; j < n; j++) editorRowInsertChar(cur, j, ind[j]);
+	E.cx = n;
+	if (wipe) while (above->size) editorRowDelChar(above, above->size - 1);
+
+	int blank = n > 0 && cur->size == n;
+	for (int j = 0; j < n && blank; j++) if (!isWs(ind[j])) blank = 0;
+	auto_ws_row = blank ? E.cy : -1;
+	auto_ws_len = n;
+
+	if (pair) editorInsertRow(E.cy + 1, pair, strlen(pair)); // can move E.row, nothing above this line may touch cur / above after it
+	free(pair);
+	free(ind);
+}
+
+// walks the file from the top up to (cy, cx) keeping a stack of the brackets still open, skipping strings & comments,
+// & gives back the row of the opener that this closer matches (-1 = nothing to match)
+static int findOpenerRow(char closer, int cy, int cx) {
+	char want = closer == '}' ? '{' : closer == ')' ? '(' : '[';
+	const char *scs = E.syntax ? E.syntax->singleline_comment_start : NULL;
+	const char *mcs = E.syntax ? E.syntax->multiline_comment_start : NULL;
+	const char *mce = E.syntax ? E.syntax->multiline_comment_end : NULL;
+	int scs_len = scs ? (int)strlen(scs) : 0, mcs_len = mcs ? (int)strlen(mcs) : 0, mce_len = mce ? (int)strlen(mce) : 0;
+	int in_block = 0, sp = 0, cap = 64, found = -1;
+	struct { char c; int row; } *st = malloc(cap * sizeof(*st));
+
+	for (int y = 0; y <= cy && y < E.numrows; y++) {
+		const erow *r = &E.row[y];
+		int end = (y == cy) ? cx : r->size;
+		char q = 0;
+		for (int i = 0; i < end; i++) {
+			char c = r->chars[i];
+			if (in_block) { if (mce_len && !strncmp(r->chars + i, mce, mce_len)) { in_block = 0; i += mce_len - 1; } continue; }
+			if (q) { if (c == '\\') i++; else if (c == q) q = 0; continue; }
+			if (scs_len && !strncmp(r->chars + i, scs, scs_len)) break; // the rest of the row is a comment
+			if (mcs_len && !strncmp(r->chars + i, mcs, mcs_len)) { in_block = 1; i += mcs_len - 1; continue; }
+			if (c == '"' || (c == '\'' && !ftIs("rust")) || (c == '`' && ftIs("javascript"))) { q = c; continue; }
+			if (c == '{' || c == '(' || c == '[') {
+				if (sp == cap) { cap *= 2; st = realloc(st, cap * sizeof(*st)); }
+				st[sp].c = c;
+				st[sp].row = y;
+				sp++;
+			} else if (c == '}' || c == ')' || c == ']') {
+				char w = c == '}' ? '{' : c == ')' ? '(' : '[';
+				for (int j = sp - 1; j >= 0; j--) if (st[j].c == w) { sp = j; break; } // pops down to the match, strays in between are ignored
+			}
+		}
+	}
+	for (int j = sp - 1; j >= 0; j--) if (st[j].c == want) { found = st[j].row; break; }
+	free(st);
+	return found;
+}
+
+static void setRowIndent(erow *row, const char *ind, int n) { // swaps the leading whitespace of row for the first n chars of ind, cursor follows
+	int old = leadLen(row);
+	for (int j = 0; j < old; j++) editorRowDelChar(row, 0);
+	for (int j = 0; j < n; j++) editorRowInsertChar(row, j, ind[j]);
+	E.cx += n - old;
+}
+
+static void editorElectricClose(int c) { // just typed a } ) ] , if its the first thing on the line it snaps to the indent of the line that opened it
+	if (raw_insert || auto_indent != 1) return;
+	erow *row = &E.row[E.cy];
+	int pos = E.cx - 1; // where the closer sits
+	for (int j = 0; j < pos; j++) if (!isWs(row->chars[j])) return;
+	if (E.cy > 0 && E.row[E.cy - 1].hl_open_comment) return; // typing inside a block comment, leave it alone
+	int orow = findOpenerRow((char)c, E.cy, pos);
+	if (orow < 0 || orow >= E.cy) return;
+	const erow *o = &E.row[orow];
+	int tl = leadLen(o);
+	if (pos == tl && !memcmp(row->chars, o->chars, tl)) return; // already lined up
+	char *ind = copyRowIndent(o, tl);
+	setRowIndent(row, ind, tl);
+	free(ind);
+}
+
+static int blockOpener(const erow *r, const char **kw, int nkw) { // does the first word of r match one of kw
+	int pl = leadLen(r);
+	for (int i = 0; i < nkw; i++) if (wordAt(r->chars + pl, r->size - pl, 0, kw[i])) return 1;
+	return 0;
+}
+
+static void editorElectricColon() { // just typed a : at the end of the line
+	if (raw_insert || auto_indent != 1) return;
+	erow *row = &E.row[E.cy];
+	if (E.cx != row->size) return;
+	int lead = leadLen(row);
+	const char *t = row->chars + lead;
+	int tn = row->size - lead;
+
+	if (ftIs("python")) { // else: elif: except: finally: go back out to the block they belong to
+		static const char *if_like[] = { "if", "elif", "for", "while", "try", "except" };
+		static const char *elif_like[] = { "if", "elif" };
+		static const char *try_like[] = { "try", "except", "else" };
+		const char **kw = NULL;
+		int nkw = 0;
+		if (wordAt(t, tn, 0, "else")) { kw = if_like; nkw = 6; }
+		else if (wordAt(t, tn, 0, "elif")) { kw = elif_like; nkw = 2; }
+		else if (wordAt(t, tn, 0, "except") || wordAt(t, tn, 0, "finally")) { kw = try_like; nkw = 3; }
+		if (!kw) return;
+		for (int k = E.cy - 1; k >= 0; k--) { // the nearest line above with LESS indent is the block we're in
+			const erow *pr = &E.row[k];
+			if (blankRow(pr) || indentCols(pr) >= indentCols(row)) continue;
+			if (blockOpener(pr, kw, nkw)) {
+				int pl = leadLen(pr);
+				char *ind = copyRowIndent(pr, pl);
+				setRowIndent(row, ind, pl);
+				free(ind);
+			}
+			return;
+		}
+		return;
+	}
+
+	if (langCase() && (wordAt(t, tn, 0, "case") || wordAt(t, tn, 0, "default"))) { // a new label goes back out to the other labels
+		int k = E.cy - 1;
+		while (k >= 0 && blankRow(&E.row[k])) k--;
+		if (k < 0) return;
+		const erow *pr = &E.row[k];
+		int pl = leadLen(pr), pn = codeLen(pr->chars, pr->size) - pl;
+		int prev_label = pn > 0 && (wordAt(pr->chars + pl, pn, 0, "case") || wordAt(pr->chars + pl, pn, 0, "default"));
+		if (prev_label && indentCols(pr) != indentCols(row)) { // stacked labels sit at the same indent (the Enter after `case 1:` went a level deeper)
+			char *ind = copyRowIndent(pr, pl);
+			setRowIndent(row, ind, pl);
+			free(ind);
+		} else if (!prev_label && indentCols(pr) == indentCols(row) && !(pn > 0 && pr->chars[pl + pn - 1] == '{')) { // right after a body & not the first label in the switch: out one level
+			char *ind = copyRowIndent(row, lead);
+			dropUnit(ind, indentUnit());
+			setRowIndent(row, ind, (int)strlen(ind));
+			free(ind);
+		}
+	}
+}
+
 /*** editor operations ***/
 void editorInsertChar(int c) {
 	if (editorHardWrap(c)) return; // hard wrap mode might wanna break the line first (or eat the char)
 	if (E.cy == E.numrows) editorInsertRow(E.numrows, "", 0);
 	editorRowInsertChar(&E.row[E.cy], E.cx, c);
 	E.cx++;
-}
-
-void editorAutoIndent() { // runs right after a new line shows up, copies the indent of the line above it
-	if (raw_insert || !auto_indent || E.cy == 0) return;
-	erow *above = &E.row[E.cy - 1]; // above only keeps the part left of the cursor, so splitting mid-indent cant over-indent
-	int n = 0;
-	while (n < above->size && (above->chars[n] == ' ' || above->chars[n] == '\t')) n++; // counting the leading whitespace
-	for (int j = 0; j < n; j++) editorRowInsertChar(&E.row[E.cy], j, above->chars[j]); // copying the exact chars so tabs stay tabs
-	E.cx = n;
+	if (c == '}' || c == ')' || c == ']') editorElectricClose(c); // these 2 re-indent the line if it makes sense (they bail out on their own otherwise)
+	else if (c == ':') editorElectricColon();
 }
 
 void editorInsertNewline() {
+	int at_start = E.cx == 0; // Enter at column 0 just pushes the line down, nothing to indent
 	if (E.cx == 0) editorInsertRow(E.cy, "", 0);
 	else {
 		erow *row = &E.row[E.cy];
@@ -840,7 +1215,13 @@ void editorInsertNewline() {
   	}
 	E.cy++;
 	E.cx = 0;
-	editorAutoIndent();
+	if (!at_start) editorAutoIndent();
+}
+
+static void wrapNewline() { // hard wrap breaking a long line, that keeps the indent but shouldnt "smart" anything
+	indent_keep_only = 1;
+	editorInsertNewline();
+	indent_keep_only = 0;
 }
 
 int editorHardWrap(int c) { // returns 1 if it ate the char (a space that landed right on the edge)
@@ -861,7 +1242,7 @@ int editorHardWrap(int c) { // returns 1 if it ate the char (a space that landed
 	if (E.cx <= lead) return 0; // line is just indent, nothing to wrap
 
 	if (c == ' ' || c == '\t') { // space right on the edge, just start the next line, no trailing space left behind
-		editorInsertNewline();
+		wrapNewline();
 		return 1;
 	}
 
@@ -869,11 +1250,11 @@ int editorHardWrap(int c) { // returns 1 if it ate the char (a space that landed
 	while (k >= lead && row->chars[k] != ' ' && row->chars[k] != '\t') k--; // hunting the last space before the cursor so a word never gets cut in half
 	if (k >= lead) { // found one, the word after it hops down to the next line
 		E.cx = k + 1;
-		editorInsertNewline();
+		wrapNewline();
 		erow *prev = &E.row[E.cy - 1]; // row pointer from before is dead (realloc), grabbing the old line again
 		while (prev->size > 0 && (prev->chars[prev->size - 1] == ' ' || prev->chars[prev->size - 1] == '\t')) editorRowDelChar(prev, prev->size - 1); // trimming the dangling space
 		E.cx = E.row[E.cy].size; // cursor back to the end of the word
-	} else editorInsertNewline(); // one giant word with no spaces, no choice but cutting it here
+	} else wrapNewline(); // one giant word with no spaces, no choice but cutting it here
 	return 0;
 }
 

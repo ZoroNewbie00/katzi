@@ -63,10 +63,80 @@ static void buf_add(Buf *b, char c) {
 	b->p[b->len] = '\0';
 }
 
+/*** scanning $(...) ${...} `...` ***/
+// these constructs can hold spaces, quotes, operators & even whole commands, so the lexer has to copy them into the word as ONE
+// chunk without looking inside. the trick is knowing where they END: count the nesting
+// & skip over quotes, cuz a ) inside 'quotes' doesnt close anything. they copy into b as they go (b = NULL: just walking)
+// all return 0, or -1 if the input ran out before it closed (= incomplete, the reader asks for another line)
+static void put(Buf *b, char c) {
+	if (b) buf_add(b, c);
+}
+
+static int scan_dollar(const char *s, size_t *i, Buf *b);
+
+static int scan_backtick(const char *s, size_t *i, Buf *b) { // `...`
+	put(b, s[(*i)++]);
+	while (s[*i]) {
+		char c = s[*i];
+		if (c == '\\' && s[*i + 1]) { put(b, c); put(b, s[*i + 1]); *i += 2; continue; }
+		put(b, c);
+		(*i)++;
+		if (c == '`') return 0;
+	}
+	return -1;
+}
+
+static int scan_dq(const char *s, size_t *i, Buf *b) { // "..." that sits inside a $( ) or ${ }
+	put(b, s[(*i)++]);
+	while (s[*i]) {
+		char c = s[*i];
+		if (c == '\\' && s[*i + 1]) { put(b, c); put(b, s[*i + 1]); *i += 2; continue; }
+		if (c == '$' && (s[*i + 1] == '(' || s[*i + 1] == '{')) { if (scan_dollar(s, i, b) < 0) return -1; continue; }
+		if (c == '`') { if (scan_backtick(s, i, b) < 0) return -1; continue; }
+		put(b, c);
+		(*i)++;
+		if (c == '"') return 0;
+	}
+	return -1;
+}
+
+static int scan_dollar(const char *s, size_t *i, Buf *b) { // $( ... ) or ${ ... }, s[*i] is the $
+	char open = s[*i + 1], close = open == '(' ? ')' : '}';
+	int depth = 1; // how many of our open chars are still waiting for their close
+
+	put(b, s[(*i)++]);
+	put(b, s[(*i)++]);
+	while (s[*i]) {
+		char c = s[*i];
+		if (c == '\\' && s[*i + 1]) { put(b, c); put(b, s[*i + 1]); *i += 2; continue; }
+		if (c == '\'') { // inside '' nothing counts
+			put(b, c);
+			(*i)++;
+			while (s[*i] && s[*i] != '\'') put(b, s[(*i)++]);
+			if (!s[*i]) return -1;
+			put(b, s[(*i)++]);
+			continue;
+		}
+		if (c == '"') { if (scan_dq(s, i, b) < 0) return -1; continue; }
+		if (c == '`') { if (scan_backtick(s, i, b) < 0) return -1; continue; }
+		if (c == '$' && (s[*i + 1] == '(' || s[*i + 1] == '{')) { if (scan_dollar(s, i, b) < 0) return -1; continue; }
+		if (c == open) depth++;
+		else if (c == close && --depth == 0) { put(b, c); (*i)++; return 0; }
+		put(b, c);
+		(*i)++;
+	}
+	return -1;
+}
+
+size_t lex_construct_end(const char *s, size_t i) { // for expand.c, which needs to find where one ends in an already lexed word
+	size_t j = i;
+	int rc = s[i] == '`' ? scan_backtick(s, &j, NULL) : scan_dollar(s, &j, NULL);
+	return rc < 0 ? (size_t)-1 : j;
+}
+
 /*** the lexer ***/
 // a state machine = a loop that remembers which "mode" its in & decides what each char means based on that
 // here the modes are: normal, inside '...', inside "..."
-// follows the POSIX token recognition rules (2.3) for what we support so far. $(...), ${...} & backticks come with expansions (S7)
 enum { ST_NORMAL, ST_SQUOTE, ST_DQUOTE };
 
 static int is_blank(char c) {
@@ -96,7 +166,7 @@ LexStatus lex(const char *s, TokenList *out) {
 			continue;
 		}
 
-		// everything else is a word, walking it char by char & keeping the quotes in (quote removal happens later, in expand.c)
+		// everything else is a word, walking it char by char & keeping the quotes in
 		Buf b = { NULL, 0, 0 };
 		int st = ST_NORMAL;
 		while (s[i]) {
@@ -113,6 +183,14 @@ LexStatus lex(const char *s, TokenList *out) {
 					buf_add(&b, c);
 					buf_add(&b, s[i + 1]);
 					i += 2;
+					continue;
+				}
+				if (c == '$' && (s[i + 1] == '(' || s[i + 1] == '{')) { // $(cmd) & ${var} inside "" stay in one piece
+					if (scan_dollar(s, &i, &b) < 0) goto incomplete;
+					continue;
+				}
+				if (c == '`') {
+					if (scan_backtick(s, &i, &b) < 0) goto incomplete;
 					continue;
 				}
 				buf_add(&b, c);
@@ -134,6 +212,14 @@ LexStatus lex(const char *s, TokenList *out) {
 				i += 2;
 				continue;
 			}
+			if (c == '$' && (s[i + 1] == '(' || s[i + 1] == '{')) { // the ( in $( isnt an operator here, whole thing is part of the word
+				if (scan_dollar(s, &i, &b) < 0) goto incomplete;
+				continue;
+			}
+			if (c == '`') {
+				if (scan_backtick(s, &i, &b) < 0) goto incomplete;
+				continue;
+			}
 			if (c == '\'') { st = ST_SQUOTE; buf_add(&b, c); i++; continue; }
 			if (c == '"') { st = ST_DQUOTE; buf_add(&b, c); i++; continue; }
 			if (is_blank(c) || c == '\n' || match_op(&s[i]) >= 0) break; // word is over
@@ -142,6 +228,7 @@ LexStatus lex(const char *s, TokenList *out) {
 		}
 
 		if (st != ST_NORMAL) { // ran outta input with a quote still open, caller should ask for more
+incomplete:
 			ksh_free(b.p);
 			toklist_free(out);
 			return LEX_INCOMPLETE;

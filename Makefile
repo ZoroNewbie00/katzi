@@ -1,4 +1,4 @@
-# `make` builds everything, `make editor` / `make shell` builds one piece, `make test` runs the shell tests
+# `make` builds everything, `make editor` / `make shell` builds one piece, `make test` runs the editor + shell tests
 SUBDIRS = editor shell
 
 all: $(SUBDIRS)
@@ -7,6 +7,7 @@ $(SUBDIRS):
 	$(MAKE) -C $@
 
 test:
+	$(MAKE) -C editor test
 	$(MAKE) -C shell test
 
 clean:

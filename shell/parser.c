@@ -9,8 +9,8 @@
 //
 //   list      : and_or ( (';' | '&' | newline) and_or )*     ->  a ; b & c
 //   and_or    : pipeline ( ('&&' | '||') pipeline )*         ->  a && b || c  (left to right, same precedence)
-//   pipeline  : command ( '|' command )*                     ->  a | b | c
-//   command   : ( WORD | redirection )+                     ->  echo hi > out
+//   pipeline  : ['!'] command ( '|' command )*               ->  ! a | b | c   (the ! flips the exit status of the whole pipeline)
+//   command   : ( ASSIGNMENT | WORD | redirection )+        ->  x=1 echo hi > out
 //   redirect  : [IO_NUMBER] ( < > >> <> <& >& >| ) WORD
 //
 // after && || | the next command can sit on the next line, so those skip newlines
@@ -52,6 +52,13 @@ static int is_redir_op(TokenType t) {
 	       t == T_LESSAND || t == T_GREATAND || t == T_CLOBBER;
 }
 
+// NAME=value where NAME is a plain valid name (no quotes anywhere in it). only counts BEFORE the command name:
+// in `x=1 echo y=2` the first is an assignment & the second is just an argument
+static int is_assignment(const char *w) {
+	const char *eq = strchr(w, '=');
+	return eq && var_valid_name(w, (size_t)(eq - w));
+}
+
 static int parse_redir(Parser *p, Node *cmd) {
 	int fd = -1;
 
@@ -88,14 +95,16 @@ static Node *parse_command(Parser *p) { // words & redirections can be mixed in 
 	for (;;) {
 		TokenType t = peek(p);
 		if (t == T_WORD) {
-			node_add_arg(n, ksh_strdup(p->t[p->pos].text));
+			const char *w = p->t[p->pos].text;
+			if (n->argc == 0 && is_assignment(w)) node_add_assign(n, ksh_strdup(w));
+			else node_add_arg(n, ksh_strdup(w));
 			advance(p);
 		} else if (t == T_IO_NUMBER || t == T_DLESS || is_redir_op(t)) {
 			if (parse_redir(p, n) < 0) { ast_free(n); return NULL; }
 		} else break;
 	}
 
-	if (n->argc == 0 && !n->redirs) { // nothing usable here, like the ; in `; ls` or the second | in `a | | b`
+	if (n->argc == 0 && n->nassigns == 0 && !n->redirs) { // nothing usable here, like the ; in `; ls` or the second | in `a | | b`
 		syntax_error(p);
 		ast_free(n);
 		return NULL;
@@ -104,11 +113,19 @@ static Node *parse_command(Parser *p) { // words & redirections can be mixed in 
 }
 
 static Node *parse_pipeline(Parser *p) {
+	// a lone unquoted ! as the FIRST word flips the status. it only means that here, `echo !` & `'!' a` are normal words
+	int negate = 0;
+	if (peek(p) == T_WORD && strcmp(p->t[p->pos].text, "!") == 0) {
+		negate = 1;
+		advance(p);
+	}
+
 	Node *first = parse_command(p);
 	if (!first) return NULL;
-	if (peek(p) != T_PIPE) return first; // just a plain command, no pipeline node needed
+	if (peek(p) != T_PIPE && !negate) return first; // just a plain command, no pipeline node needed
 
-	Node *pipe = node_new(N_PIPELINE);
+	Node *pipe = node_new(N_PIPELINE); // `! cmd` gets one too, thats where the negate flag lives
+	pipe->negate = negate;
 	node_add_kid(pipe, first);
 	while (peek(p) == T_PIPE) {
 		advance(p);

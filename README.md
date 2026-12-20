@@ -23,7 +23,7 @@ or build from source:
 make                   # builds slim + katsh
 ./editor/slim file.c
 ./shell/katsh
-make test              # shell unit + end to end tests
+make test              # editor (pty) + shell (unit + end to end) tests
 ```
 
 ## where this is going
@@ -31,7 +31,7 @@ make test              # shell unit + end to end tests
 - [x] **slim**: the editor
 - [ ] **vim-style modal editing** in slim
 - [ ] **my own memory allocator**: malloc, free, the whole thing
-- [ ] **my own shell**, which is where slim will live (lexer, parser and redirection are in, pipelines are next)
+- [ ] **my own shell**, which is where slim will live (parser, redirection, pipelines, variables, expansions & globbing are in, job control is next)
 - [ ] **a shared library** that all three sit on, so they stop reinventing the same terminal code
 
 then everything runs on my allocator, inside my shell, editing files in my editor.

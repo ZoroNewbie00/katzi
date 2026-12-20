@@ -67,23 +67,32 @@ static const struct { const char *in, *want; } lex_cases[] = {
 	{ "echo abc\\", "INCOMPLETE" },
 	{ "echo \"abc\\", "INCOMPLETE" },
 	{ "echo \"abc\\\"", "INCOMPLETE" },
-};
 
-static const struct { const char *in, *want; } unquote_cases[] = {
-	{ "echo", "echo" },
-	{ "'a b'", "a b" },
-	{ "\"a b\"", "a b" },
-	{ "a\\ b", "a b" },
-	{ "'a\"b'", "a\"b" },
-	{ "\"it's\"", "it's" },
-	{ "\"a\\\"b\"", "a\"b" }, // \" -> "
-	{ "\"a\\\\b\"", "a\\b" }, // two backslashes -> one
-	{ "\"a\\nb\"", "a\\nb" }, // \n isnt special in "", backslash stays
-	{ "'a\\'", "a\\" },
-	{ "a\"b c\"d'e f'", "ab cde f" },
-	{ "\"\"", "" },
-	{ "\\'", "'" },
-	{ "\"a\\\nb\"", "ab" }, // backslash-newline in "" vanishes
+	// $(...) ${...} `...` are ONE chunk no matter whats inside, even operators, spaces & quotes
+	{ "echo $(a | b)", "w:echo w:$(a | b)" },
+	{ "echo $(echo $(echo hi))", "w:echo w:$(echo $(echo hi))" },
+	{ "echo $(a;(b))", "w:echo w:$(a;(b))" }, // the inner parens are counted, they dont close it early
+	{ "echo $(echo ')')", "w:echo w:$(echo ')')" }, // ...but one inside quotes doesnt count
+	{ "echo $(echo \")\")", "w:echo w:$(echo \")\")" },
+	{ "echo \"$(a b)\"", "w:echo w:\"$(a b)\"" },
+	{ "echo a$(b)c", "w:echo w:a$(b)c" },
+	{ "echo ${x}", "w:echo w:${x}" },
+	{ "echo ${x:-a b}", "w:echo w:${x:-a b}" },
+	{ "echo ${x:-$(a)}", "w:echo w:${x:-$(a)}" },
+	{ "echo \"${x}y\"", "w:echo w:\"${x}y\"" },
+	{ "echo `a b`", "w:echo w:`a b`" },
+	{ "echo `a \\` b`", "w:echo w:`a \\` b`" },
+	{ "echo \"`a b`\"", "w:echo w:\"`a b`\"" },
+	{ "echo $(a)|b", "w:echo w:$(a) | w:b" }, // an operator right AFTER it still splits
+	{ "echo $# $? $$ $!", "w:echo w:$# w:$? w:$$ w:$!" }, // # in the middle of a word is a normal char
+	{ "echo \\$(x)", "w:echo w:\\$ ( w:x )" }, // an escaped $ doesnt start anything, so the ( is a real operator
+	{ "echo '$(a'", "w:echo w:'$(a'" },
+	{ "echo $(a", "INCOMPLETE" },
+	{ "echo $(a\nb)", "w:echo w:$(a\nb)" }, // a newline inside is fine, once it closes
+	{ "echo ${x", "INCOMPLETE" },
+	{ "echo `a", "INCOMPLETE" },
+	{ "echo \"$(a\"", "INCOMPLETE" },
+	{ "echo $(echo 'a)", "INCOMPLETE" },
 };
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
@@ -119,15 +128,6 @@ int main(void) {
 			failed++;
 		}
 	}
-	for (size_t i = 0; i < COUNT(unquote_cases); i++) {
-		char *r = unquote(unquote_cases[i].in);
-		if (strcmp(r, unquote_cases[i].want) != 0) {
-			printf("FAIL unquote %-26s got '%s' want '%s'\n", unquote_cases[i].in, r, unquote_cases[i].want);
-			failed++;
-		}
-		ksh_free(r);
-	}
-
-	printf("lexer: %zu/%zu passed\n", COUNT(lex_cases) + COUNT(unquote_cases) - failed, COUNT(lex_cases) + COUNT(unquote_cases));
+	printf("lexer: %zu/%zu passed\n", COUNT(lex_cases) - failed, COUNT(lex_cases));
 	return failed != 0;
 }

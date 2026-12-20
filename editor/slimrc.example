@@ -16,7 +16,7 @@ osc52 = on               # Ctrl-c / Ctrl-x also push the text to the system clip
 # ---- the stuff below can also go in a [filetype] section ----
 soft_tabs = on           # Tab key inserts spaces instead of \t, Backspace in an indent eats a whole stop. Ctrl-t flips it
 indent_width = 4         # spaces per Tab press (1-16)
-auto_indent = on         # new line copies the indent above. Ctrl-o flips it
+auto_indent = on         # on = smart, like vscode (indents after { ( [ :, snaps closers back) | keep = only copy the indent above | off. Ctrl-o flips on / off
 wrap = off               # off | soft | hard. Ctrl-w cycles it
 wrap_col = 0             # hard wrap column, 0 = screen width (try 80)
 

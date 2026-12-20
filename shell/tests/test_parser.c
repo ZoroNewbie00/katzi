@@ -60,6 +60,37 @@ static const struct { const char *in, *want; } cases[] = {
 	{ "cmd 2>&1 >f", "(cmd cmd 2>&1 1>f)" },
 	{ "echo hi 2>&1 &", "(bg (cmd echo hi 2>&1))" },
 
+
+	// ! negation: only counts as the first word of a pipeline
+	{ "! a", "(pipe! (cmd a))" },
+	{ "! a | b", "(pipe! (cmd a) (cmd b))" },
+	{ "! a && b", "(and (pipe! (cmd a)) (cmd b))" }, // ! covers just the pipeline, not the && after it
+	{ "a | ! b", "(pipe (cmd a) (cmd ! b))" }, // not at the start = just a word (a command called !)
+	{ "echo !", "(cmd echo !)" },
+	{ "'!' a", "(cmd '!' a)" }, // quoted = not the reserved word
+	{ "! ! a", "(pipe! (cmd ! a))" },
+	{ "!", "ERROR" },
+	{ "! | a", "ERROR" },
+	{ "a | b |", "INCOMPLETE" },
+
+	// assignments: NAME=value words BEFORE the command name. they sit in [ ] in the printout
+	{ "x=1", "(cmd [x=1])" },
+	{ "x=1 y=2", "(cmd [x=1 y=2])" },
+	{ "x=1 echo hi", "(cmd [x=1] echo hi)" },
+	{ "echo x=1", "(cmd echo x=1)" }, // after the command name its a normal arg
+	{ "x=1 echo y=2", "(cmd [x=1] echo y=2)" },
+	{ "x= y=", "(cmd [x= y=])" },
+	{ "x='a b'", "(cmd [x='a b'])" },
+	{ "x=$(a | b)", "(cmd [x=$(a | b)])" },
+	{ "FOO=bar > f", "(cmd [FOO=bar] 1>f)" },
+	{ "> f FOO=bar cmd", "(cmd [FOO=bar] cmd 1>f)" },
+	{ "x=1 | y=2", "(pipe (cmd [x=1]) (cmd [y=2]))" },
+	{ "1x=2", "(cmd 1x=2)" }, // not a valid name
+	{ "a-b=2", "(cmd a-b=2)" },
+	{ "'x'=1", "(cmd 'x'=1)" }, // quotes in the name part, so no
+	{ "=1", "(cmd =1)" },
+	{ "echo $(a | b) | c", "(pipe (cmd echo $(a | b)) (cmd c))" }, // the | inside $( ) is not a pipe
+
 	// not finished
 	{ "a |", "INCOMPLETE" },
 	{ "a &&", "INCOMPLETE" },
@@ -79,7 +110,7 @@ static const struct { const char *in, *want; } cases[] = {
 	{ "echo >", "ERROR" }, // nothing to redirect to
 	{ "echo > > f", "ERROR" },
 	{ "echo > |", "ERROR" },
-	{ "(a)", "ERROR" }, // subshells arrive in S10
+	{ "(a)", "ERROR" }, 
 	{ "a )", "ERROR" },
 	{ "cat << EOF", "ERROR" }, // heredocs arent a thing yet
 	{ "echo 10>f", "ERROR" }, // fds above 9 are reserved for the shell's own backups
