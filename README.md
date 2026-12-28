@@ -10,7 +10,7 @@ the whole stack, built from scratch in C. no ncurses, no readline, no dependenci
 
 ## get it
 
-ubuntu / debian (amd64), installs slim:
+ubuntu / debian (amd64), installs slim & katsh:
 
 ```bash
 curl -fsSL https://zoronewbie00.github.io/katzi/setup.sh | sudo bash
