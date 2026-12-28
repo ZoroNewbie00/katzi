@@ -319,7 +319,9 @@ def reverse_search_then_edit(s):
 
 @test
 def reverse_search_no_match(s):
+    m = s.mark()
     run_line(s, "alpha")
+    if not prompt_back(s, m): return False
     m = s.mark()
     s.send(CTRL("r"), "zzzq")
     ok = s.expect(r"failed reverse-i-search", m) is not None

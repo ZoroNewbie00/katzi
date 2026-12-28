@@ -1,0 +1,12 @@
+name: "katsh"
+arch: "amd64"
+platform: "linux"
+version: "${VERSION}"
+maintainer: "ZoroNewbie00 <eshanhirdesh@gmail.com>"
+description: "A lightweight shell written in C"
+license: "MIT"
+contents:
+  - src: ./shell/katsh
+    dst: /usr/bin/katsh
+  - src: ./LICENSE
+    dst: /usr/share/doc/katsh/copyright

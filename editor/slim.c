@@ -30,7 +30,7 @@
 
 /*** defines ***/
 #define CTRL_KEY(k) ((k) & 0x1f) // strips upper 3 bits of char to 0 (emulating what Ctrl + wtv does)
-#define SLIM_VERSION "1.1.0"
+#define SLIM_VERSION "1.0.6"
 #define SLIM_TAB_STOP 8
 #define SLIM_QUIT_TIMES 3
 #define HL_HIGHLIGHT_NUMBERS (1<<0)
@@ -5323,4 +5323,3 @@ int main(int argc, char *argv[]) {
 
 	return 0;
 }
-

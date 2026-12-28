@@ -14,6 +14,15 @@ make fuzz       # throws random junk at the lexer + parser till u ctrl-c it (nee
 ./katsh --ast               # prints the parse tree of every command (to stderr) before running it
 ```
 
+## install on Ubuntu/Debian
+
+The project setup script installs both `slim` and `katsh`:
+
+```bash
+curl -fsSL https://zoronewbie00.github.io/katzi/setup.sh | sudo bash
+katsh
+```
+
 ## what it can do
 
 katsh is a shell with command execution, builtins, the full shell syntax (conditionals, loops, functions, pipelines, redirection, and heredocs), plus variables, substitutions, arithmetic, and globbing. It handles scripts and job control, has an interactive prompt with editing, history, and completion, and includes handy extras like aliases, `getopts`, an rc file, and plenty of shell options. It’s been compared against dash and bash, fuzzed, and run under ASan/UBSan.
