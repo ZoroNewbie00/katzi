@@ -10,8 +10,9 @@ curline_color = 214      # same, for the number of the line the cursor is on
 select_color = 24        # 256 color index for the selection background
 
 # ---- behaviour ----
-quit_times = 3           # extra Ctrl-q presses needed on a modified file (0-20), was SLIM_QUIT_TIMES
-osc52 = on               # Ctrl-c / Ctrl-x also push the text to the system clipboard through the terminal
+quit_times = 3           # extra Ctrl-q presses needed with unsaved changes (0-20), was SLIM_QUIT_TIMES
+osc52 = on               # Ctrl-c / Ctrl-x / Ctrl-k also push the text to the system clipboard through the terminal
+modal = off              # vi-like modes: starts in normal mode, i to type, Esc to get back, :q quits. keys are in the README
 
 # ---- the stuff below can also go in a [filetype] section ----
 soft_tabs = on           # Tab key inserts spaces instead of \t, Backspace in an indent eats a whole stop. Ctrl-t flips it

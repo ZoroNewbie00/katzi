@@ -19,9 +19,12 @@ static const struct { const char *in, *want; } lex_cases[] = {
 	{ "a;b&c", "w:a ; w:b & w:c" },
 	{ "a<b>c", "w:a < w:b > w:c" },
 	{ "a>>b", "w:a >> w:b" },
-	{ "cat <<EOF", "w:cat << w:EOF" },
+	{ "cat <<EOF\nhi\nEOF", "w:cat << w:EOF NL" }, // the body is eaten by the lexer, its not tokens
+	{ "cat <<EOF", "INCOMPLETE" },
+	{ "cat <<", "w:cat <<" }, // no delimiter at all, thats for the parser to reject
+	{ "a << <<-", "w:a << <<-" },
 	{ "(a)", "( w:a )" },
-	{ ";;", "; ;" },
+	{ ";;", ";;" },
 	{ "a\n\nb", "w:a NL NL w:b" },
 
 	// quoting (rules 4 & 5): quotes stay inside the word, operators inside them are just chars

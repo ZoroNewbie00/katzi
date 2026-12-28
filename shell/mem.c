@@ -25,7 +25,7 @@ void ksh_free(void *p) {
 
 char *ksh_strndup(const char *s, size_t n) { // copying n chars + adding the '\0' ourselves
 	char *d = ksh_malloc(n + 1);
-	memcpy(d, s, n);
+	if (n) memcpy(d, s, n); // s can be NULL when n is 0 (an empty field), memcpy doesnt like that even for 0 bytes
 	d[n] = '\0';
 	return d;
 }

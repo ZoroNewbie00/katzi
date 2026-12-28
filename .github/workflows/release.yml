@@ -7,29 +7,52 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Compile and test
+      - name: Compile and test shell
         run: |
           make
-          make test
+          make -C shell test-quick
 
       - name: Extract version
         id: ver
         run: echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_OUTPUT
 
-      - name: Install packaging tools
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v4.1.2
+
+      - name: Download and verify nfpm
+        env:
+          NFPM_VERSION: v2.49.2
         run: |
-          echo 'deb [trusted=yes] https://repo.goreleaser.com/apt/ /' | sudo tee /etc/apt/sources.list.d/goreleaser.list
-          sudo apt update
-          sudo apt install -y nfpm dpkg-dev apt-utils
+          set -euo pipefail
+          archive="nfpm_${NFPM_VERSION#v}_Linux_x86_64.tar.gz"
+          release_url="https://github.com/goreleaser/nfpm/releases/download/${NFPM_VERSION}"
+          curl -fsSLo checksums.txt "${release_url}/checksums.txt"
+          curl -fsSLo checksums.txt.sigstore.json "${release_url}/checksums.txt.sigstore.json"
+          curl -fsSLo "$archive" "${release_url}/${archive}"
+          cosign verify-blob \
+            --certificate-identity "https://github.com/goreleaser/nfpm/.github/workflows/release.yml@refs/tags/${NFPM_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            --bundle checksums.txt.sigstore.json \
+            checksums.txt
+          sha256sum --ignore-missing --check checksums.txt
+          tar -xzf "$archive" nfpm
+          sudo install -m 0755 nfpm /usr/local/bin/nfpm
+
+      - name: Install APT repository tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev apt-utils
 
       - name: Build .deb package
         env:

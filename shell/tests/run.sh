@@ -26,7 +26,7 @@ check() { # name, expected stdout, expected status - the script comes in on stdi
 	fi
 }
 
-# ---------- S1 / S2 (still working?) ----------
+# ---------- basics: exit statuses, builtins ----------
 check "end of input" '' 0 <<'T'
 T
 check "not found" '' 127 <<'T'
@@ -72,7 +72,7 @@ printenv X
 unset X
 printenv X
 T
-check "bad name" '' 1 <<'T'
+check "bad name" '' 2 <<'T'
 export 1X=2
 exit
 T
@@ -84,7 +84,7 @@ head -n1
 hello
 T
 
-# ---------- S3: lexer through the whole shell ----------
+# ---------- quoting & the lexer, thru the whole shell ----------
 check "double quotes keep spaces" 'a   b' 0 <<'T'
 echo "a   b"
 T
@@ -126,7 +126,7 @@ check "unterminated quote" '' 2 <<'T'
 echo "abc
 T
 
-# ---------- S4: lists, and-or, syntax errors ----------
+# ---------- lists, and-or, syntax errors ----------
 check "and runs on success" 'ok' 0 <<'T'
 true&&echo ok
 T
@@ -165,7 +165,7 @@ check "dangling pipe at eof" '' 2 <<'T'
 echo a &&
 T
 
-# ---------- S5: redirection ----------
+# ---------- redirection ----------
 check "> creates and writes" 'hi' 0 <<'T'
 echo hi > f
 cat f
@@ -273,7 +273,7 @@ cat << EOF
 T
 
 
-# ---------- S6: pipelines ----------
+# ---------- pipelines ----------
 check "simple pipe" 'hi' 0 <<'T'
 echo hi | cat
 T
@@ -364,7 +364,7 @@ check "no leaked pipe fds" "$fds" 0 <<'T'
 sh -c 'ls /proc/self/fd' | cat
 T
 
-# ---------- S7: variables ----------
+# ---------- variables ----------
 check "assign and use" 'hello' 0 <<'T'
 x=hello
 echo $x
@@ -430,17 +430,17 @@ HOME=/h
 x=~/b:~/c
 echo $x
 T
-check "readonly blocks assignment" '1' 0 <<'T'
+check "readonly blocks assignment" '' 2 <<'T'
 readonly r=1
 r=2
 echo $r
 T
-check "readonly assignment fails" '' 1 <<'T'
+check "readonly assignment fails" '' 2 <<'T'
 readonly r=1
 r=2
 exit
 T
-check "readonly blocks unset" '1' 0 <<'T'
+check "readonly blocks unset" '' 2 <<'T'
 readonly r=1
 unset r
 echo $r
@@ -475,7 +475,7 @@ cd /
 echo $OLDPWD
 T
 
-# ---------- S7: special parameters ----------
+# ---------- special parameters ----------
 check "dollar question" '1
 0
 7' 0 <<'T'
@@ -569,7 +569,7 @@ set --
 echo $#
 T
 
-# ---------- S7: field splitting ----------
+# ---------- field splitting ----------
 check "unquoted var splits" '2' 0 <<'T'
 x="a b"
 sh -c 'echo $#' x $x
@@ -608,7 +608,7 @@ x="a b"
 sh -c 'echo $#' x $x
 T
 
-# ---------- S7: pathname expansion ----------
+# ---------- pathname expansion ----------
 check "star" 'a.c b.c' 0 <<'T'
 > a.c
 > b.c
@@ -693,7 +693,7 @@ echo hi > "$x"
 cat 'a b'
 T
 
-# ---------- S7: command substitution ----------
+# ---------- command substitution ----------
 check "basic" 'hi' 0 <<'T'
 echo $(echo hi)
 T
@@ -757,7 +757,7 @@ check "in a redirect target" 'hi' 0 <<'T'
 echo hi > $(echo out)
 cat out
 T
-check "syntax error inside" 'next' 0 <<'T'
+check "syntax error inside" '' 2 <<'T'
 echo $(echo |)
 echo next
 T
@@ -770,12 +770,13 @@ x=$(sh -c 'ls /proc/self/fd')
 echo $x
 T
 
-# ---------- S7: errors dont kill the shell ----------
-check "bad substitution" 'next' 0 <<'T'
-echo ${x:-d}
+# ---------- errors dont kill the shell ----------
+check "bad substitution" '' 2 <<'T'
+echo ${x@}
 echo next
 T
-check "arithmetic isnt supported yet" 'next' 0 <<'T'
+check "arithmetic" '3
+next' 0 <<'T'
 echo $((1+2))
 echo next
 T
@@ -787,6 +788,299 @@ echo \$x
 T
 check "lone dollar" 'a$' 0 <<'T'
 echo a$
+T
+
+
+# ---------- background jobs, wait, kill ----------
+check "background then wait" 'hi
+done' 0 <<'T'
+echo hi &
+wait
+echo done
+T
+check "background keeps going while we do other things" 'a
+b' 0 <<'T'
+echo a &
+sleep 0.2
+echo b
+T
+check "dollar bang is a pid" 'yes' 0 <<'T'
+sleep 0.1 &
+test $! -gt 0 && echo yes
+wait
+T
+check "dollar bang is the last background pid" 'same' 0 <<'T'
+sleep 0.1 &
+a=$!
+sleep 0.1 &
+b=$!
+test $a != $b && echo same
+wait
+T
+check "wait returns the exit status" '3' 0 <<'T'
+sh -c 'exit 3' &
+wait $!
+echo $?
+T
+check "wait with no args returns 0" '0' 0 <<'T'
+sh -c 'exit 3' &
+wait
+echo $?
+T
+check "wait for a job number" '5' 0 <<'T'
+sh -c 'exit 5' &
+wait %1
+echo $?
+T
+check "wait for several" '2' 0 <<'T'
+sh -c 'exit 4' &
+a=$!
+sh -c 'exit 2' &
+wait $a $!
+echo $?
+T
+check "wait for something already finished" '7' 0 <<'T'
+sh -c 'exit 7' &
+p=$!
+sleep 0.3
+wait $p
+echo $?
+T
+check "wait for a pid that isnt ours" '127' 0 <<'T'
+wait 99999
+echo $?
+T
+check "wait for junk" '2' 0 <<'T'
+wait abc
+echo $?
+T
+check "kill a background job" '143' 0 <<'T'
+sleep 5 &
+kill $!
+wait $!
+echo $?
+T
+check "kill with a job spec" '143' 0 <<'T'
+sleep 5 &
+kill %1
+wait %1
+echo $?
+T
+check "kill with a signal name" '137' 0 <<'T'
+sleep 5 &
+kill -KILL $!
+wait $!
+echo $?
+T
+check "kill -s" '129' 0 <<'T'
+sleep 5 &
+kill -s HUP $!
+wait $!
+echo $?
+T
+check "kill with a number" '137' 0 <<'T'
+sleep 5 &
+kill -9 $!
+wait $!
+echo $?
+T
+check "kill signal 0 only checks" '' 0 <<'T'
+kill -0 $$
+T
+check "kill a pid that isnt there" '' 1 <<'T'
+kill 99999
+exit
+T
+check "kill with a bad signal" '' 1 <<'T'
+kill -s NOPE 1
+exit
+T
+check "kill with a bad job" '' 1 <<'T'
+kill %9
+exit
+T
+check "kill -l" '1' 0 <<'T'
+kill -l | grep -c TERM
+T
+check "background list" 'sub' 0 <<'T'
+true && echo sub &
+wait
+T
+check "background or list" 'alt' 0 <<'T'
+false || echo alt &
+wait
+T
+check "background pipeline" 'x' 0 <<'T'
+echo x | cat &
+wait
+T
+check "background sequence" 'a
+b' 0 <<'T'
+echo a; echo b &
+wait
+T
+check "background does not move the shell" '/tmp' 0 <<'T'
+cd /tmp
+cd / &
+wait
+pwd
+T
+check "assignments in the background dont leak" '[]' 0 <<'T'
+x=1 &
+wait
+echo [$x]
+T
+check "background reads nothing from the terminal" 'ok' 0 <<'T'
+cat &
+wait
+echo ok
+T
+check "background with a redirect" 'hi' 0 <<'T'
+echo hi > f &
+wait
+cat f
+T
+check "background ignores SIGINT in a script" 'survived' 0 <<'T'
+sh -c 'kill -INT $$; echo survived' &
+wait
+T
+check "background status doesnt matter" '0' 0 <<'T'
+false &
+echo $?
+wait
+T
+check "jobs lists running ones" "$(printf '[1]+  %-22ssleep 0.3 &' Running)" 0 <<'T'
+sleep 0.3 &
+jobs
+wait
+T
+check "jobs shows both and the markers" "$(printf '[1]-  %-22ssleep 0.3 &\n[2]+  %-22ssleep 0.4 &' Running Running)" 0 <<'T'
+sleep 0.3 &
+sleep 0.4 &
+jobs
+wait
+T
+check "jobs -l has the pid" '1' 0 <<'T'
+sleep 0.3 &
+jobs -l | grep -c "^\[1\]+ [0-9]"
+wait
+T
+check "jobs -p" '1' 0 <<'T'
+sleep 0.3 &
+jobs -p | grep -c "^[0-9]"
+wait
+T
+check "jobs after they are gone" '' 0 <<'T'
+true &
+wait
+jobs
+T
+check "job text shows the whole pipeline" "$(printf '[1]+  %-22ssleep 0.3 | cat &' Running)" 0 <<'T'
+sleep 0.3 | cat &
+jobs
+wait
+T
+check "job text keeps the quotes" "$(printf "[1]+  %-22ssh -c 'sleep 0.3' &" Running)" 0 <<'T'
+sh -c 'sleep 0.3' &
+jobs
+wait
+T
+check "job text of a list" "$(printf '[1]+  %-22strue && sleep 0.3 &' Running)" 0 <<'T'
+true && sleep 0.3 &
+jobs
+wait
+T
+check "a pipeline in a pipeline doesnt list itself" "$(printf '[1]+  %-22ssleep 0.3 &' Running)" 0 <<'T'
+sleep 0.3 &
+jobs | cat
+wait
+T
+check "wait for a finished job by number" '6' 0 <<'T'
+sh -c 'exit 6' &
+sleep 0.3
+wait %1
+echo $?
+T
+check "fg and bg need a terminal" '' 1 <<'T'
+fg
+exit
+T
+check "bg without job control" '' 1 <<'T'
+bg
+exit
+T
+check "history is empty in a script" 'ok' 0 <<'T'
+history
+echo ok
+T
+check "history with a bad argument" '' 2 <<'T'
+history abc
+exit
+T
+check "child of a background job doesnt hold the pipe" 'x' 0 <<'T'
+echo x | cat &
+wait
+T
+
+# ---------- set -v -b -m -h, cd -P, command -p, hash ----------
+check "set -v" 'a' 0 <<'T'
+set -v
+echo a
+T
+check "new set flags show up in \$-" 'yes' 0 <<'T'
+set -bhv
+case $- in *b*h*v*) echo yes;; esac
+T
+check "set -m in a script" '[1] 0' 0 <<'T'
+set -m
+sleep 0.1 &
+j=$(jobs | cut -c1-3)
+wait %1
+echo "$j $?"
+T
+check "cd -L keeps the symlink, -P doesnt" 'link
+real' 0 <<'T'
+mkdir -p real/sub
+ln -s real link
+cd link
+basename "$PWD"
+cd -P .
+basename "$(pwd)"
+T
+check "cd .. thru a missing dir fails" '1' 0 <<'T'
+cd nope/.. 2>/dev/null
+echo $?
+T
+check "command -p ignores PATH" 'hi' 0 <<'T'
+PATH=/nowhere
+command -p cat <<E
+hi
+E
+T
+check "command -p not found" '127' 0 <<'T'
+command -p nosuchcmd_q 2>/dev/null
+echo $?
+T
+check "hash remembers, PATH forgets" '/bin/ls
+--' 0 <<'T'
+PATH=/bin
+ls >/dev/null
+hash
+PATH=/bin:/usr/bin
+echo --
+hash
+T
+check "set -h looks up functions' commands" '/bin/ls' 0 <<'T'
+PATH=/bin
+set -h
+f() { ls; }
+hash
+T
+check "kill a job from before set -m" 'ok' 0 <<'T'
+sleep 1 &
+set -m
+kill %1 && wait
+echo ok
 T
 
 echo "$((total - fail))/$total passed"

@@ -65,10 +65,10 @@ static const struct { const char *in, *want; } cases[] = {
 	{ "! a", "(pipe! (cmd a))" },
 	{ "! a | b", "(pipe! (cmd a) (cmd b))" },
 	{ "! a && b", "(and (pipe! (cmd a)) (cmd b))" }, // ! covers just the pipeline, not the && after it
-	{ "a | ! b", "(pipe (cmd a) (cmd ! b))" }, // not at the start = just a word (a command called !)
+	{ "a | ! b", "ERROR" }, // not at the start = just a word (a command called !)
 	{ "echo !", "(cmd echo !)" },
 	{ "'!' a", "(cmd '!' a)" }, // quoted = not the reserved word
-	{ "! ! a", "(pipe! (cmd ! a))" },
+	{ "! ! a", "ERROR" },
 	{ "!", "ERROR" },
 	{ "! | a", "ERROR" },
 	{ "a | b |", "INCOMPLETE" },
@@ -97,6 +97,37 @@ static const struct { const char *in, *want; } cases[] = {
 	{ "a ||\n", "INCOMPLETE" },
 	{ "a && b |\n\n", "INCOMPLETE" },
 
+	// compound commands & functions
+	{ "(a)", "(sub (cmd a))" },
+	{ "{ a; b; }", "(group (seq (cmd a) (cmd b)))" },
+	{ "if a; then b; elif c; then d; else e; fi", "(if (cmd a) (cmd b) (if (cmd c) (cmd d) (cmd e)))" },
+	{ "if a\nthen\n\tb\nfi", "(if (cmd a) (cmd b))" },
+	{ "while a; do b; done", "(while (cmd a) (cmd b))" },
+	{ "until a; do b; done", "(until (cmd a) (cmd b))" },
+	{ "for x in 1 2; do a; done", "(for in x 1 2 (cmd a))" },
+	{ "for x\ndo a; done", "(for x (cmd a))" },
+	{ "case $x in a|b) c;; (*) ;; esac", "(case $x (item a b (cmd c)) (item *))" },
+	{ "f() { a; }", "(func f (group (cmd a)))" },
+	{ "f()\n(a)", "(func f (sub (cmd a)))" },
+	{ "! (a) | b &", "(bg (pipe! (sub (cmd a)) (cmd b)))" },
+	{ "echo if then fi }", "(cmd echo if then fi })" }, // reserved words are only special where a command starts
+
+	// not finished yet, ask for more
+	{ "if a; then b", "INCOMPLETE" },
+	{ "while a; do", "INCOMPLETE" },
+	{ "for x in 1", "INCOMPLETE" },
+	{ "case x in", "INCOMPLETE" },
+	{ "{ a;", "INCOMPLETE" },
+	{ "( a", "INCOMPLETE" },
+	{ "f()", "INCOMPLETE" },
+
+	{ "if a; fi", "ERROR" },
+	{ "then", "ERROR" },
+	{ "()", "ERROR" },
+	{ "{ }", "ERROR" },
+	{ "for 1x in a; do b; done", "ERROR" },
+	{ "f() a", "ERROR" }, // a function body has to be a compound command
+
 	// syntax errors
 	{ "| a", "ERROR" },
 	{ "; a", "ERROR" },
@@ -110,10 +141,32 @@ static const struct { const char *in, *want; } cases[] = {
 	{ "echo >", "ERROR" }, // nothing to redirect to
 	{ "echo > > f", "ERROR" },
 	{ "echo > |", "ERROR" },
-	{ "(a)", "ERROR" }, 
 	{ "a )", "ERROR" },
-	{ "cat << EOF", "ERROR" }, // heredocs arent a thing yet
 	{ "echo 10>f", "ERROR" }, // fds above 9 are reserved for the shell's own backups
+};
+
+// the same trees written back out as shell text (it's what `jobs` shows for a command)
+static const struct { const char *in, *want; } text_cases[] = {
+	{ "ls   -l    /tmp", "ls -l /tmp" },
+	{ "a | b | c", "a | b | c" },
+	{ "! a | b", "! a | b" },
+	{ "a && b || c", "a && b || c" },
+	{ "a ; b", "a; b" },
+	{ "a\nb", "a; b" },
+	{ "a &", "a &" },
+	{ "a && b &", "a && b &" },
+	{ "a | b &", "a | b &" },
+	{ "echo hi > f", "echo hi > f" },
+	{ "echo hi >f", "echo hi > f" },
+	{ "echo hi 2>&1", "echo hi 2>&1" },
+	{ "echo hi 2> err", "echo hi 2> err" },
+	{ "cat < in > out", "cat < in > out" },
+	{ "cat 0< in", "cat < in" }, // the default fd isnt written
+	{ "cmd 3<>f", "cmd 3<> f" },
+	{ "cmd >&2", "cmd >&2" },
+	{ "x=1 y=2 cmd a=b", "x=1 y=2 cmd a=b" },
+	{ "echo 'a  b' \"c\"", "echo 'a  b' \"c\"" }, // quotes come back exactly as typed
+	{ "echo $(a | b) `c`", "echo $(a | b) `c`" },
 };
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
@@ -153,6 +206,22 @@ int main(void) {
 		}
 	}
 
-	printf("parser: %zu/%zu passed\n", COUNT(cases) - failed, COUNT(cases));
+	size_t total = COUNT(cases);
+	for (size_t i = 0; i < COUNT(text_cases); i++, total++) {
+		TokenList tl;
+		Node *tree = NULL;
+		lex(text_cases[i].in, &tl);
+		parse(&tl, &tree);
+		toklist_free(&tl);
+		char *got = tree ? ast_text(tree) : ksh_strdup("");
+		if (strcmp(got, text_cases[i].want) != 0) {
+			printf("FAIL text  %-22s got  '%s'\n                           want '%s'\n", text_cases[i].in, got, text_cases[i].want);
+			failed++;
+		}
+		ksh_free(got);
+		ast_free(tree);
+	}
+
+	printf("parser: %zu/%zu passed\n", total - failed, total);
 	return failed != 0;
 }

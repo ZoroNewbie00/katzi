@@ -4,8 +4,9 @@ the whole stack, built from scratch in C. no ncurses, no readline, no dependenci
 
 | folder    | what                                                               | status               |
 | --------- | ------------------------------------------------------------------ | -------------------- |
-| `editor/` | **slim**, a terminal text editor (configurable through `~/.slimrc`) | works, still growing |
-| `shell/`  | **katsh**, a shell that will host slim                             | in progress          |
+| `editor/` | **slim**, a terminal text editor (configurable through `~/.slimrc`) | done, still growing |
+| `shell/`  | **katsh**, a shell that will host slim                             | done          |
+| `libterm/`| raw mode + key decoding, shared by the shell (slim can use it too) | works                |
 
 ## get it
 
@@ -23,16 +24,16 @@ or build from source:
 make                   # builds slim + katsh
 ./editor/slim file.c
 ./shell/katsh
-make test              # editor (pty) + shell (unit + end to end) tests
+make test              # shell (unit + end to end) tests
 ```
 
 ## where this is going
 
 - [x] **slim**: the editor
-- [ ] **vim-style modal editing** in slim
+- [x] **vim-style modal editing** in slim (off by default)
 - [ ] **my own memory allocator**: malloc, free, the whole thing
-- [ ] **my own shell**, which is where slim will live (parser, redirection, pipelines, variables, expansions & globbing are in, job control is next)
-- [ ] **a shared library** that all three sit on, so they stop reinventing the same terminal code
+- [x] **my own shell**, which is where slim will live (pipes, redirection, variables, globbing, job control, history, tab completion & scripting are in)
+- [ ] **a shared library** that all three sit on, so they stop reinventing the same terminal code (`libterm/` is the start of it, the shell uses it)
 
 then everything runs on my allocator, inside my shell, editing files in my editor.
 

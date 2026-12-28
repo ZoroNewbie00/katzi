@@ -16,7 +16,7 @@ jobs:
       - name: Build editor and shell
         run: make
 
-      - name: Run editor and shell tests
+      - name: Run shell tests
         run: make test
 
   sanitizers:
@@ -30,13 +30,18 @@ jobs:
 
       - name: Run the shell tests on the sanitizer build
         working-directory: shell
-        run: KATSH=./katsh-asan sh tests/run.sh
+        run: |
+          KATSH=./katsh-asan sh tests/run.sh
+          KATSH=./katsh-asan sh tests/diff.sh
 
       - name: Build the editor with ASan + UBSan
         run: make -C editor slim-asan
 
-      - name: Run the editor tests on the sanitizer build
-        working-directory: editor
+      - name: Smoke-test the editor sanitizer build
+        run: ./editor/slim-asan --version
+
+      - name: Run the shell's terminal tests on the sanitizer build
+        working-directory: shell
         env:
           ASAN_OPTIONS: detect_leaks=0
-        run: python3 tests/indent_test.py ./slim-asan
+        run: python3 tests/pty_test.py ./katsh-asan

@@ -34,6 +34,7 @@ typedef struct {
 struct xctx {
 	XList L;
 	int assign; // expanding the value of NAME=value: tilde after every :, no splitting, "$@" turns into "$*"
+	int single; // a case word or a pattern: has to stay one field as well
 	int err;
 	int dq_other, dq_at; // bookkeeping for "..." so that "$@" with no params gives NO field while "" gives an empty one
 };
@@ -97,7 +98,14 @@ static const char *param_value(const char *name, char *buf, size_t bufsz) {
 		case '$': snprintf(buf, bufsz, "%d", shell_pid); return buf;
 		case '!': if (!bg_pid) return NULL; snprintf(buf, bufsz, "%d", bg_pid); return buf;
 		case '#': snprintf(buf, bufsz, "%zu", params_count()); return buf;
-		case '-': return interactive ? "i" : ""; 
+		case '-': { // the options that are on, as letters
+			size_t n = 0;
+			const struct { int on; char c; } f[] = { { opt.a, 'a' }, { opt.b, 'b' }, { opt.e, 'e' }, { opt.f, 'f' }, { opt.h, 'h' }, { opt.m, 'm' }, { opt.n, 'n' },
+			                                         { opt.u, 'u' }, { opt.v, 'v' }, { opt.x, 'x' }, { opt.C, 'C' }, { interactive, 'i' } };
+			for (size_t i = 0; i < sizeof(f) / sizeof(f[0]) && n + 1 < bufsz; i++) if (f[i].on) buf[n++] = f[i].c;
+			buf[n] = '\0';
+			return buf;
+		}
 	}
 	return var_get(name);
 }
@@ -116,7 +124,7 @@ static void expand_all_params(struct xctx *x, int star, int dq) {
 
 	if (dq) { if (star || n) x->dq_other = 1; else x->dq_at = 1; } // "$@" with nothing to expand shouldnt leave an empty field
 
-	if (star && (dq || x->assign)) { // one field, glued
+	if (star && (dq || x->assign || x->single)) { // one field, glued
 		char sep = ifs_first();
 		for (size_t i = 1; i <= n; i++) {
 			if (i > 1 && sep) add(x, sep, fl);
@@ -124,7 +132,7 @@ static void expand_all_params(struct xctx *x, int star, int dq) {
 		}
 		return;
 	}
-	if (x->assign) { // x=$@ in an assignment, no fields to make so its glued with spaces
+	if (x->assign || x->single) { // x=$@ in an assignment, no fields to make so its glued with spaces
 		for (size_t i = 1; i <= n; i++) {
 			if (i > 1) add(x, ' ', fl);
 			add_str(x, param_at(i), fl);
@@ -143,6 +151,7 @@ static void expand_param(struct xctx *x, const char *name, int dq) {
 
 	char buf[32];
 	const char *v = param_value(name, buf, sizeof(buf));
+	if (!v && opt.u) { fail(x, "parameter not set", name, strlen(name)); return; } // set -u
 	if (dq) x->dq_other = 1; // "$x" with x unset is still an (empty) argument
 	if (v) add_str(x, v, dq ? XF_QUOTED : XF_SPLIT);
 }
@@ -175,35 +184,171 @@ static void expand_backtick(struct xctx *x, const char *w, size_t *i, int dq) {
 	*i = end;
 }
 
+/*** ${...} operators ***/
+enum { M_WORD, M_SUB, M_DQ, M_HERE }; // how to walk a piece of text, see walk()
+static void walk(struct xctx *x, const char *w, int mode);
+
+// expands `word` down to one plain string. flags (if asked for) says which bytes were quoted, patterns care abt that
+static char *to_string(const char *word, unsigned char **quoted, int tilde_colon, int *err) {
+	struct xctx x = { { NULL, 0, 0 }, tilde_colon, 1, 0, 0, 0 };
+	memset(&x.L, 0, sizeof(x.L));
+	new_field(&x);
+	walk(&x, word, M_WORD);
+	if (x.err) *err = 1;
+
+	XBuf *b = cur(&x);
+	char *s = ksh_strndup(b->c, b->len);
+	if (quoted) {
+		*quoted = ksh_malloc(b->len + 1);
+		for (size_t i = 0; i < b->len; i++) (*quoted)[i] = (b->f[i] & XF_QUOTED) != 0;
+	}
+	xl_free(&x.L);
+	return s;
+}
+
+// ${x#pat} ${x##pat} chop from the front, % %% from the back. doubled = take as much as possible
+static void trim(struct xctx *x, const char *v, const char *word, char op, int longest, int dq) {
+	int err = 0;
+	unsigned char *pq;
+	char *pat = to_string(word, &pq, 0, &err);
+	size_t len = strlen(v), from = 0, to = len;
+	char *part = ksh_malloc(len + 1);
+
+	for (size_t k = 0; !err && k <= len; k++) {
+		size_t i = (op == '#') == longest ? len - k : k; // which end we start guessing from decides shortest vs longest
+		if (i < len && ((unsigned char)v[i] & 0xC0) == 0x80) continue; // never cutting a utf-8 char in half
+		size_t a = op == '#' ? 0 : i, n = op == '#' ? i : len - i;
+		memcpy(part, v + a, n);
+		part[n] = '\0';
+		if (glob_match(pat, pq, part)) {
+			if (op == '#') from = i;
+			else to = i;
+			break;
+		}
+	}
+	for (size_t i = from; i < to; i++) add(x, v[i], dq ? XF_QUOTED : XF_SPLIT);
+	if (err) x->err = 1;
+	ksh_free(part);
+	ksh_free(pat);
+	ksh_free(pq);
+}
+
+static size_t param_name_len(const char *s) { // how much of s is a parameter name: x, 10, ?, @ ...
+	size_t k = 0;
+	if (isdigit((unsigned char)*s)) { while (isdigit((unsigned char)s[k])) k++; return k; }
+	if (*s && strchr("?$!#@*-", *s)) return 1;
+	if (!isalpha((unsigned char)*s) && *s != '_') return 0;
+	while (isalnum((unsigned char)s[k]) || s[k] == '_') k++;
+	return k;
+}
+
+static void expand_braced(struct xctx *x, const char *in, const char *whole, size_t wlen, int dq) { // in = between the { }
+	size_t len = strlen(in);
+	char buf[32];
+
+	if (in[0] == '#' && len > 1 && param_name_len(in + 1) == len - 1) { // ${#x} = how long x is
+		const char *v = in[1] == '@' || in[1] == '*' ? NULL : param_value(in + 1, buf, sizeof(buf));
+		size_t n = 0;
+		if (in[1] == '@' || in[1] == '*') n = params_count();
+		else if (v) { for (; *v; v++) if (((unsigned char)*v & 0xC0) != 0x80) n++; } // counting chars, not bytes
+		else if (opt.u) { fail(x, "parameter not set", in + 1, len - 1); return; }
+		char num[32];
+		snprintf(num, sizeof(num), "%zu", n);
+		if (dq) x->dq_other = 1;
+		add_str(x, num, dq ? XF_QUOTED : XF_SPLIT);
+		return;
+	}
+
+	size_t k = param_name_len(in);
+	if (k == 0) { fail(x, "bad substitution", whole, wlen); return; }
+	char *name = ksh_strndup(in, k);
+	const char *rest = in + k;
+
+	if (!*rest) { // plain ${x}
+		expand_param(x, name, dq);
+		ksh_free(name);
+		return;
+	}
+
+	int colon = *rest == ':'; // with the colon, set-but-empty counts as missing too
+	char op = rest[colon];
+	int at = name[0] == '@' || name[0] == '*';
+	const char *v = at ? NULL : param_value(name, buf, sizeof(buf));
+	int missing = at ? params_count() == 0 : (!v || (colon && !*v));
+
+	if (op && strchr("-=?+", op)) {
+		const char *word = rest + colon + 1;
+		if (dq) x->dq_other = 1;
+		if (op == '+') {
+			if (!missing) walk(x, word, dq ? M_DQ : M_SUB);
+		} else if (!missing) expand_param(x, name, dq);
+		else if (op == '-') walk(x, word, dq ? M_DQ : M_SUB);
+		else {
+			int err = 0;
+			char *val = to_string(word, NULL, 0, &err);
+			if (err) x->err = 1;
+			else if (op == '?') fail(x, *val ? val : "parameter not set", name, k);
+			else if (!var_valid_name(name, k)) fail(x, "cant assign to this parameter", name, k); // ${1=x}
+			else if (var_set(name, val, -1) < 0) fail(x, "readonly variable", name, k);
+			else add_str(x, val, dq ? XF_QUOTED : XF_SPLIT);
+			ksh_free(val);
+		}
+	} else if (!colon && (op == '#' || op == '%')) {
+		int longest = rest[1] == op;
+		if (!v && !at && opt.u) fail(x, "parameter not set", name, k);
+		else {
+			char *copy = ksh_strdup(v ? v : ""); // the pattern could reassign the variable under our feet
+			if (dq) x->dq_other = 1;
+			trim(x, copy, rest + 1 + longest, op, longest, dq);
+			ksh_free(copy);
+		}
+	} else fail(x, "bad substitution", whole, wlen);
+	ksh_free(name);
+}
+
+/*** arithmetic ***/
+static void expand_arith(struct xctx *x, const char *expr, int dq) { // $x & $(cmd) get expanded first, then the math
+	struct xctx e = { { NULL, 0, 0 }, 0, 1, 0, 0, 0 };
+	new_field(&e);
+	walk(&e, expr, M_DQ);
+	long long v;
+	if (e.err || arith_eval(cur(&e)->c ? cur(&e)->c : "", &v) < 0) x->err = 1;
+	else {
+		char num[32];
+		snprintf(num, sizeof(num), "%lld", v);
+		if (dq) x->dq_other = 1;
+		add_str(x, num, dq ? XF_QUOTED : XF_SPLIT);
+	}
+	xl_free(&e.L);
+}
+
 /*** the $ ***/
 static void expand_dollar(struct xctx *x, const char *w, size_t *i, int dq) { // w[*i] == '$'
 	size_t j = *i + 1;
 	char c = w[j];
 	char name[2] = { 0, 0 };
 
-	if (c == '(') { // $(cmd), or $((arithmetic)) which we dont do
+	if (c == '(') { // $(cmd), or $((arithmetic))
 		size_t end = lex_construct_end(w, *i);
 		if (end == (size_t)-1) { fail(x, "unterminated $(", w + *i, strlen(w + *i)); return; }
-		if (w[j + 1] == '(' && w[end - 2] == ')') { fail(x, "arithmetic expansion isn't supported yet", w + *i, end - *i); return; }
-		char *inner = ksh_strndup(w + j + 1, end - j - 2);
-		expand_cmdsub(x, inner, dq);
-		ksh_free(inner);
+		if (w[j + 1] == '(' && w[end - 2] == ')') {
+			char *inner = ksh_strndup(w + j + 2, end - j - 4);
+			expand_arith(x, inner, dq);
+			ksh_free(inner);
+		} else {
+			char *inner = ksh_strndup(w + j + 1, end - j - 2);
+			expand_cmdsub(x, inner, dq);
+			ksh_free(inner);
+		}
 		*i = end;
 		return;
 	}
 
-	if (c == '{') { // ${name}, ${10}, ${?}.. 
+	if (c == '{') { // ${name}, ${10}, ${x:-word}..
 		size_t end = lex_construct_end(w, *i);
 		if (end == (size_t)-1) { fail(x, "unterminated ${", w + *i, strlen(w + *i)); return; }
 		char *in = ksh_strndup(w + j + 1, end - j - 2);
-		size_t len = strlen(in), k = 0;
-
-		if (len && isdigit((unsigned char)in[0])) { while (k < len && isdigit((unsigned char)in[k])) k++; } // ${10}
-		else if (len == 1 && strchr("?$!#@*-", in[0])) k = 1;
-		else if (var_valid_name(in, len)) k = len;
-
-		if (k != len || len == 0) fail(x, "bad substitution", w + *i, end - *i);
-		else expand_param(x, in, dq);
+		expand_braced(x, in, w + *i, end - *i, dq);
 		ksh_free(in);
 		*i = end;
 		return;
@@ -257,17 +402,25 @@ static int expand_tilde(struct xctx *x, const char *w, size_t *i) {
 }
 
 /*** step 1: walk the word ***/
-static void expand_raw(const char *w, struct xctx *x) {
+// modes: M_WORD a normal word, M_SUB the word in ${x-word} (its plain text can be split, its a result of expanding),
+// M_DQ the same but inside "..." (also the inside of $(( ))), M_HERE a here-document (quotes are just chars there)
+static void walk(struct xctx *x, const char *w, int mode) {
 	size_t i = 0;
 	int st = 0; // 0 - normal, 1 - inside '...', 2 - inside "..."
-
-	memset(&x->L, 0, sizeof(x->L));
-	new_field(x);
 
 	while (w[i] && !x->err) {
 		char c = w[i];
 
-		if (st == 1) { // '...' everything is literal
+		if (st == 0 && (mode == M_DQ || mode == M_HERE)) {
+			const char *escapable = mode == M_DQ ? "$`\"\\}\n" : "$`\\\n";
+			if (c == '\\' && w[i + 1] && strchr(escapable, w[i + 1])) {
+				if (w[i + 1] != '\n') add(x, w[i + 1], XF_QUOTED);
+				i += 2;
+			} else if (c == '$') expand_dollar(x, w, &i, 1);
+			else if (c == '`') expand_backtick(x, w, &i, 1);
+			else if (c == '"' && mode == M_DQ) i++; // "${x-"a b"}" the inner quotes just vanish
+			else { add(x, c, XF_QUOTED); i++; }
+		} else if (st == 1) { // '...' everything is literal
 			if (c == '\'') st = 0;
 			else add(x, c, XF_QUOTED);
 			i++;
@@ -290,9 +443,15 @@ static void expand_raw(const char *w, struct xctx *x) {
 			else if (c == '$') expand_dollar(x, w, &i, 0);
 			else if (c == '`') expand_backtick(x, w, &i, 0);
 			else if (c == '~' && (i == 0 || (x->assign && w[i - 1] == ':')) && expand_tilde(x, w, &i)) { /* done */ }
-			else { add(x, c, 0); i++; }
+			else { add(x, c, mode == M_SUB ? XF_SPLIT : 0); i++; }
 		}
 	}
+}
+
+static void expand_raw(const char *w, struct xctx *x) {
+	memset(&x->L, 0, sizeof(x->L));
+	new_field(x);
+	walk(x, w, M_WORD);
 }
 
 /*** step 2: field splitting ***/
@@ -348,7 +507,7 @@ static void emit_field(const XBuf *b, StrList *out) {
 	for (size_t i = 0; i < b->len; i++)
 		if (!(b->f[i] & XF_QUOTED) && strchr("*?[", b->c[i])) has_glob = 1;
 
-	if (has_glob) {
+	if (has_glob && !opt.f) { // set -f turns globbing off
 		unsigned char *pq = ksh_malloc(b->len + 1);
 		for (size_t i = 0; i < b->len; i++) pq[i] = (b->f[i] & XF_QUOTED) != 0;
 		int found = glob_expand(b->c, pq, out);
@@ -359,7 +518,7 @@ static void emit_field(const XBuf *b, StrList *out) {
 }
 
 int expand_word(const char *w, StrList *out) {
-	struct xctx x = { { NULL, 0, 0 }, 0, 0, 0, 0 };
+	struct xctx x = { { NULL, 0, 0 }, 0, 0, 0, 0, 0 };
 	expand_raw(w, &x);
 
 	if (!x.err) {
@@ -380,7 +539,7 @@ int expand_word(const char *w, StrList *out) {
 }
 
 char *expand_assign(const char *w) {
-	struct xctx x = { { NULL, 0, 0 }, 1, 0, 0, 0 };
+	struct xctx x = { { NULL, 0, 0 }, 1, 0, 0, 0, 0 };
 	expand_raw(w, &x);
 
 	char *r = NULL;
@@ -389,16 +548,37 @@ char *expand_assign(const char *w) {
 	return r;
 }
 
-char *expand_one(const char *w) {
+char *expand_one(const char *w, int *ambiguous) {
 	StrList l = { NULL, 0, 0 };
+	*ambiguous = 0;
 	if (expand_word(w, &l) < 0) { strlist_free(&l); return NULL; }
 	if (l.n != 1) { // `> $x` where x is empty or has spaces: which file would that be?
 		fprintf(stderr, "ksh: %s: ambiguous redirect\n", w);
+		*ambiguous = 1;
 		strlist_free(&l);
 		return NULL;
 	}
 	char *r = l.v[0];
 	l.v[0] = NULL;
 	strlist_free(&l);
+	return r;
+}
+
+char *expand_pattern(const char *w, unsigned char **quoted) { // for case: no splitting, & we keep track of whats quoted
+	int err = 0;
+	char *s = to_string(w, quoted, 0, &err);
+	if (!err) return s;
+	ksh_free(s);
+	ksh_free(*quoted);
+	*quoted = NULL;
+	return NULL;
+}
+
+char *expand_heredoc(const char *body) { // like inside "..." except quotes are nothing special
+	struct xctx x = { { NULL, 0, 0 }, 0, 1, 0, 0, 0 };
+	new_field(&x);
+	walk(&x, body, M_HERE);
+	char *r = x.err ? NULL : ksh_strndup(cur(&x)->c, cur(&x)->len);
+	xl_free(&x.L);
 	return r;
 }

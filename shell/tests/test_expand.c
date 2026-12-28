@@ -95,13 +95,34 @@ static const struct { const char *ifs, *in, *want; } cases[] = {
 	{ "", "\"$*\"", "<p1p 2p3>" }, // empty IFS: glued with nothing
 
 	// things that are errors
-	{ DEF, "${x:-d}", "ERR" },
-	{ DEF, "${#x}", "ERR" },
+	{ DEF, "${x:-d}", "<a><b>" }, // x is set, so the d isnt used
+	{ DEF, "${u:-d e}", "<d><e>" },
+	{ DEF, "\"${u:-d e}\"", "<d e>" },
+	{ DEF, "${e-d}", "" }, // set but empty: without the : that still counts as set
+	{ DEF, "${e:-d}", "<d>" },
+	{ DEF, "${x:+yes}", "<yes>" },
+	{ DEF, "${u+yes}", "" },
+	{ DEF, "${star#*.}", "<c>" },
+	{ DEF, "${ban#*a}", "<nana>" },
+	{ DEF, "${ban##*a}", "" },
+	{ DEF, "${ban%a*}", "<banan>" },
+	{ DEF, "${ban%%a*}", "<b>" },
+	{ DEF, "${ban#\"*\"}", "<banana>" }, // a quoted * is just a *
+	{ DEF, "${u?gone}", "ERR" },
+	{ DEF, "${#x}", "<3>" },
+	{ DEF, "${#u}", "<0>" },
 	{ DEF, "${}", "ERR" },
 	{ DEF, "${1x}", "ERR" },
 	{ DEF, "${x", "ERR" },
 	{ DEF, "$(a", "ERR" },
-	{ DEF, "$((1+2))", "ERR" },
+	{ DEF, "$((1+2))", "<3>" },
+	{ DEF, "$((2 + 3 * 4))", "<14>" },
+	{ DEF, "$(( (2+3)*4 ))", "<20>" },
+	{ DEF, "$((7/2)):$((-7%3))", "<3:-1>" },
+	{ DEF, "$((1 ? 10 : 20))", "<10>" },
+	{ DEF, "$((0 && 1/0))", "<0>" }, // the right side of a short circuit is never worked out
+	{ DEF, "$((1/0))", "ERR" },
+	{ DEF, "$((1+))", "ERR" },
 
 	// command substitution (the fake one hands back the command text)
 	{ DEF, "$(a b)", "<a><b>" },
@@ -263,7 +284,8 @@ int main(void) {
 	}
 
 	for (size_t i = 0; i < COUNT(one_cases); i++) {
-		char *r = expand_one(one_cases[i].in);
+		int ambiguous;
+		char *r = expand_one(one_cases[i].in, &ambiguous);
 		if ((r == NULL) != (one_cases[i].want == NULL) || (r && strcmp(r, one_cases[i].want) != 0)) {
 			printf("FAIL one    %-18s got '%s' want '%s'\n", one_cases[i].in, r ? r : "(error)", one_cases[i].want ? one_cases[i].want : "(error)");
 			failed++;

@@ -1,12 +1,18 @@
 # compiled binaries
 /editor/slim
 /editor/slim-asan
+__pycache__/
 /shell/katsh
 /shell/katsh-asan
 /shell/tests/test_lexer
 /shell/tests/test_parser
 /shell/tests/test_expand
 /shell/tests/test_glob
+/shell/tests/test_term
+/shell/tests/test_history
+/shell/tests/test_complete
+/shell/tests/fuzz_parse
+/shell/tests/findings/
 
 # Debian packaging artifacts
 slim-pkg/
