@@ -1,13 +1,26 @@
+Package: katsh
+Version: 1.1.1
+Architecture: amd64
+Maintainer: ZoroNewbie00 <eshanhirdesh@gmail.com>
+Installed-Size: 386
+Filename: ./katsh_1.1.1_amd64.deb
+Size: 168364
+MD5sum: 9f3d2101bf0b1a7571619a61d45e51f0
+SHA1: ecd775451019b1fb1fe2486f41990bcc4135a790
+SHA256: 48233f200941dd5934addee8b956a15e150d04954b648aa075824216a68cd589
+Priority: optional
+Description: A lightweight shell written in C
+
 Package: slim-editor
-Version: 1.1.0
+Version: 1.1.1
 Architecture: amd64
 Maintainer: ZoroNewbie00 <eshanhirdesh@gmail.com>
 Installed-Size: 162
-Filename: ./slim-editor_1.1.0_amd64.deb
-Size: 69718
-MD5sum: 7b0ae1fcb640d205b3f21653e0221ac3
-SHA1: 869ccb7c71ed370907d202fd12c75fb3ef2d92b6
-SHA256: a2304c87bc7d0c54d83c8dde725d94fff622c2320fd8ee3d4f7019d61bb40585
+Filename: ./slim-editor_1.1.1_amd64.deb
+Size: 69716
+MD5sum: 17c666c0a6d7fe65254592d11c99277f
+SHA1: e85f1845ad76666fa39e74fb9c26be500791b302
+SHA256: 84eed0cf566a3bdef238e91b94385dd25f004f1593bb27e1e1a0f270fda84fed
 Priority: optional
 Description: A lightweight terminal text editor written in C
 
