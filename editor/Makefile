@@ -7,7 +7,15 @@ SAN = -g -fsanitize=address,undefined -fno-sanitize-recover=undefined
 slim-asan: slim.c
 	$(CC) slim.c -o slim-asan $(CFLAGS_SLIM) $(SAN)
 
+slim slim-asan: ../allocator/zalloc.c ../allocator/zalloc.h
+
+# the example config, turned into C strings so the binary can write it out. removed once built
+slimrc_default.h: slimrc.example
+	sed 's/\\/\\\\/g; s/"/\\"/g; s/.*/"&",/' $< > $@
+slim slim-asan: slimrc_default.h
+.INTERMEDIATE: slimrc_default.h
+
 clean:
-	rm -f slim slim-asan
+	rm -f slim slim-asan slimrc_default.h
 
 .PHONY: clean

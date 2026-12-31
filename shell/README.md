@@ -49,13 +49,9 @@ katsh is a shell with command execution, builtins, the full shell syntax (condit
 | `history.c`  | the history list + `~/.ksh_history` (`HISTFILE`, `HISTSIZE`) + the `history` builtin |
 | `complete.c` | works out what Tab should turn the word under the cursor into |
 | `builtins.c` | the builtins + their table                              |
-| `mem.c`      | allocation wrappers, the future allocator plugs in here |
+| `mem.c`      | allocation wrappers, [zalloc](../allocator/README.md) plugs in here |
 | `main.c`     | command line flags, startup, the prompt loop            |
 | `tests/`     | table driven unit tests (glob is checked against libc `fnmatch`), an end to end script, the scripts in `diff/` (run under katsh, dash & bash, outputs compared), a fuzz target, & `pty_test.py` which types at the shell on a pseudo terminal |
-
-found a bug? drop a tiny script that shows it into `tests/diff/`, `sh tests/diff.sh` picks it up.
-
-raw mode and key reading live in `../libterm`. slim can run on it too (`slim_term.h`, off by default).
 
 ## prompt & rc file
 
@@ -67,6 +63,19 @@ PS1='${PWD##*/} $ '   # expanded before every prompt, $(..) works too
 PS2='.. '
 FCEDIT=slim           # `fc` opens old commands in slim, save & quit to run em
 ```
+
+## memory
+
+katsh runs on [zalloc](../allocator/README.md), the allocator from this repo. to use glibc's malloc instead:
+
+```sh
+# ~/.katshrc
+ZALLOC=off
+```
+
+or just for one run: `ZALLOC=off ./katsh`. its read once at startup, so restart katsh after changing it.
+
+`ZALLOC_STATS=1 ./katsh -c :` prints arena stats only if zalloc is on.
 
 ## keys at the prompt
 

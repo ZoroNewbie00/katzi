@@ -28,9 +28,15 @@
 #include <sys/xattr.h>
 #endif
 
+// our own malloc. `zalloc = off` in slimrc hands it back to glibc
+#define ZALLOC_RC_VAR "SLIMRC"
+#define ZALLOC_RC ".slimrc"
+#define ZALLOC_RC_LOCAL
+#include "../allocator/zalloc.c"
+
 /*** defines ***/
 #define CTRL_KEY(k) ((k) & 0x1f) // strips upper 3 bits of char to 0 (emulating what Ctrl + wtv does)
-#define SLIM_VERSION "1.1.1"
+#define SLIM_VERSION "1.1.2"
 #define SLIM_TAB_STOP 8
 #define SLIM_QUIT_TIMES 3
 #define HL_HIGHLIGHT_NUMBERS (1<<0)
@@ -560,6 +566,8 @@ static int cfgParseGlobal(const char *k, const char *v) { // global only stuff. 
 		else return -1;
 		return 1;
 	}
+	if (!strcmp(k, "zalloc")) return cfgBool(v) < 0 ? -1 : 1; // already obeyed, way before u got here
+	if (!strncmp(k, "zalloc_", 7)) return zalloc_knob_check(k + 7, v); // zalloc read it already, this is just spelling check
 	if (!strcmp(k, "modal")) { n = cfgBool(v); if (n < 0) return -1; cfg_modal = n; return 1; }
 	if (!strcmp(k, "osc52")) { n = cfgBool(v); if (n < 0) return -1; cfg_osc52 = n; return 1; }
 	if (!strcmp(k, "select_color")) { if (!cfgInt(v, 0, 255, &n)) return -1; cfg_select_color = n; return 1; }
@@ -5260,6 +5268,44 @@ static void editorCheckSignals() {
 	}
 }
 
+/*** starter config ***/
+static const char *rc_default[] = {
+#include "slimrc_default.h" // slimrc.example in disguise, the Makefile bakes it
+};
+
+static int rcInit() { // --init-config. never clobbers
+	const char *env = getenv("SLIMRC"), *home = getenv("HOME");
+	char path[PATH_MAX];
+	int n;
+	if (env && *env) n = snprintf(path, sizeof(path), "%s", env); // thats the one slim would read
+	else if (home && *home) n = snprintf(path, sizeof(path), "%s/.slimrc", home);
+	else {
+		fprintf(stderr, "slim: no $HOME, where would i even put it\n");
+		return 1;
+	}
+	if (n >= (int)sizeof(path)) {
+		fprintf(stderr, "slim: config path too long\n");
+		return 1;
+	}
+
+	int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644); // O_EXCL = urs stays urs
+	if (fd == -1) {
+		if (errno == EEXIST) fprintf(stderr, "slim: %s is already there, not touching it\n", path);
+		else fprintf(stderr, "slim: %s: %s\n", path, strerror(errno));
+		return 1;
+	}
+	int bad = 0;
+	for (size_t i = 0; i < sizeof(rc_default) / sizeof(rc_default[0]) && !bad; i++)
+		bad = writeAll(fd, rc_default[i], strlen(rc_default[i])) == -1 || writeAll(fd, "\n", 1) == -1;
+	if (close(fd) == -1 || bad) {
+		fprintf(stderr, "slim: couldnt write %s\n", path);
+		unlink(path); // half a config is worse than none
+		return 1;
+	}
+	printf("slim: wrote %s\n", path);
+	return 0;
+}
+
 /*** init ***/
 /* int main() {
 	enableRawDawg(); // disabling the canonical mode -> raw mode
@@ -5289,6 +5335,7 @@ int main(int argc, char *argv[]) {
 		if (printf("slim %s\n", SLIM_VERSION) < 0) return 1;
 		return 0;
 	}
+	if (argc == 2 && !strcmp(argv[1], "--init-config")) return rcInit();
 	editorInitLocale();
 	cfgLoadAll(); // rc file first, tab stop & co have to be known before the file gets read in
 	enableRawDawg();

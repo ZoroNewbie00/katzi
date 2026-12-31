@@ -16,8 +16,6 @@ or build it:
 make && ./slim file.c
 ```
 
-`./slim --version` prints the current version without opening the editor.
-
 ## keys
 
 | key                 | does                                                                               |
@@ -44,9 +42,21 @@ make && ./slim file.c
 | `Ctrl-W`            | wrap: off -> soft -> hard                                                          |
 | `Ctrl-N`            | line numbers: on -> relative -> off                                                |
 
-everything is configurable through a `~/.slimrc`. a commented example lives in [`slimrc.example`](slimrc.example).
+everything is configurable through a ~/.slimrc. 
 
 syntax highlighting for C, python, js / ts, java, go, shell and rust. incremental search, replace, undo/redo, go-to-line, multi-file editing, utf-8 support, vi-like modal editing, shell-command insertion and markdown preview. that's all for now.
+
+## memory
+
+slim runs on [zalloc](../allocator/README.md), the allocator from this repo. if u want glibc's back:
+
+```
+zalloc = off      # in ~/.slimrc or ./.slimrc
+```
+
+or just for one run: `ZALLOC=off slim file.c`. its read once at startup, so restart slim after changing it. `ZALLOC_STATS=1 slim` prints arena stats on exit, only if zalloc is actually on.
+
+allocator tuning (`zalloc_tcache_count`, `zalloc_mmap_threshold`, ..) goes in slimrc too, see the [knobs](../allocator/README.md#knobs).
 
 ## modal mode (vim-like)
 
@@ -71,4 +81,3 @@ off by default. the `Ctrl-` keys above keep working in every mode.
 | `:w name`                               | write a copy (`:w!` overwrites)                       |
 | `:e file` `:bn` `:bp` `:b 2` `:bd`      | files                                                 |
 
-single quotes and backticks work as quote objects too.

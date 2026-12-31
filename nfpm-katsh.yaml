@@ -8,5 +8,7 @@ license: "MIT"
 contents:
   - src: ./shell/katsh
     dst: /usr/bin/katsh
+  - src: ./shell/katshrc.example
+    dst: /usr/share/doc/katsh/katshrc.example
   - src: ./LICENSE
     dst: /usr/share/doc/katsh/copyright

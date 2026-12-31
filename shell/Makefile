@@ -52,8 +52,16 @@ test-quick: katsh $(UNIT)
 test: test-quick
 	python3 tests/pty_test.py ./katsh
 
+katsh katsh-asan tests/fuzz_parse $(UNIT): ../allocator/zalloc.c ../allocator/zalloc.h
+
+# the example config, turned into C strings so the binary can write it out. removed once built
+katshrc_default.h: katshrc.example
+	sed 's/\\/\\\\/g; s/"/\\"/g; s/.*/"&",/' $< > $@
+katsh katsh-asan: katshrc_default.h
+.INTERMEDIATE: katshrc_default.h
+
 clean:
-	rm -f katsh katsh-asan $(UNIT) tests/fuzz_parse
+	rm -f katsh katsh-asan $(UNIT) tests/fuzz_parse katshrc_default.h
 	rm -rf tests/findings
 
 .PHONY: test test-quick fuzz clean

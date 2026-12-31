@@ -5,6 +5,11 @@
 
 #include "katsh.h"
 
+// our own malloc. ZALLOC=off in ~/.katshrc hands it back to glibc
+#define ZALLOC_RC_VAR "ENV"
+#define ZALLOC_RC ".katshrc"
+#include "../allocator/zalloc.c"
+
 /*** memory ***/
 void *ksh_realloc(void *p, size_t n) { // p = NULL makes it act like malloc
 	void *q = realloc(p, n ? n : 1); // realloc(p, 0) is allowed to return NULL, which would look like a failure

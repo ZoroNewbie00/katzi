@@ -1,0 +1,25 @@
+# katsh config, copy to ~/.katshrc (or run `katsh --init-config`)
+# its a shell script, run when an interactive katsh starts. everything here is commented out, so nothing changes till u say
+
+# ---- prompt ----
+# PS1='${PWD##*/} $ '      # expanded before every prompt, $(..) works too
+# PS2='.. '
+# FCEDIT=slim              # `fc` opens old commands in slim
+# HISTSIZE=500             # HISTFILE works too
+
+# ---- memory ----
+# these are read by the allocator before anything else runs: plain lines only, & they count for scripts too
+# ZALLOC=on                # off = plain glibc malloc
+
+# zalloc tuning, shown with defaults. sizes take K & M
+# ZALLOC_ARENA_MAX=8       # separate heaps for threads (1-64). default 8 per cpu
+# ZALLOC_TCACHE=on         # per thread pockets for small blocks
+# ZALLOC_TCACHE_COUNT=16   # blocks per pocket (0-127)
+# ZALLOC_TCACHE_MAX=1032   # biggest request that gets pocketed, bytes (0-1032)
+# ZALLOC_MMAP_THRESHOLD=128K # blocks this big get their own mapping (4K-32M). setting it stops it adapting
+# ZALLOC_TRIM_THRESHOLD=128K # free space at the top before it goes back to the os
+# ZALLOC_TOP_PAD=64K       # slack kept when trimming
+# ZALLOC_COMMIT_STEP=128K  # memory grabbed at a time (the closest thing to a pool size)
+# ZALLOC_QUARANTINE=256    # debug builds only: freed blocks held back (0-4096). 0 misses use after free
+# ZALLOC_CHECK=off         # walk the whole heap on every alloc & free. slow
+# ZALLOC_STATS=off         # print arena stats on exit

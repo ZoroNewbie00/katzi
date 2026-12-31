@@ -2,6 +2,21 @@
 # SLIMRC=/some/path overrides both. format: key = value, # starts a comment
 # a bad line doesnt break anything, slim just shows the first complaint in the status bar on startup
 
+# ---- memory ----
+zalloc = on              # on = slim's own allocator | off = plain glibc malloc. read once at startup
+# zalloc tuning, shown with defaults. uncomment to change. sizes take K & M
+# zalloc_arena_max = 8         # separate heaps for threads (1-64). default 8 per cpu
+# zalloc_tcache = on           # per thread pockets for small blocks
+# zalloc_tcache_count = 16     # blocks per pocket (0-127)
+# zalloc_tcache_max = 1032     # biggest request that gets pocketed, bytes (0-1032)
+# zalloc_mmap_threshold = 128K # blocks this big get their own mapping (4K-32M). setting it stops it adapting
+# zalloc_trim_threshold = 128K # free space at the top before it goes back to the os
+# zalloc_top_pad = 64K         # slack kept when trimming
+# zalloc_commit_step = 128K    # memory grabbed at a time (the closest thing to a pool size)
+# zalloc_quarantine = 256      # debug builds only: freed blocks held back (0-4096). 0 misses use after free
+# zalloc_check = off           # walk the whole heap on every alloc & free. slow
+# zalloc_stats = off           # print arena stats on exit
+
 # ---- display ----
 tab_stop = 8             # how wide a real \t is drawn (1-16), was SLIM_TAB_STOP
 line_numbers = on        # off | on | relative (relative keeps the real number on the cursor line). Ctrl-n cycles at runtime

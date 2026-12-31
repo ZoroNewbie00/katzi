@@ -7,6 +7,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <stdio.h>
+
 #include "katsh.h"
 
 /*** defines ***/
@@ -160,8 +162,51 @@ static void usage_error(const char *msg, const char *arg) {
 	exit(2);
 }
 
+/*** starter config ***/
+static const char *rc_default[] = {
+#include "katshrc_default.h" // katshrc.example in disguise, the Makefile bakes it
+};
+
+static int rc_init(void) { // --init-config. never clobbers
+	const char *env = getenv("ENV"), *home = getenv("HOME");
+	const char *rest = env && !strncmp(env, "$HOME/", 6) ? env + 6 : NULL;
+	char path[PATH_MAX];
+	int n;
+	if (env && *env && !rest) n = snprintf(path, sizeof(path), "%s", env); // thats the one katsh would read
+	else if (home && *home) n = snprintf(path, sizeof(path), "%s/%s", home, rest ? rest : ".katshrc");
+	else {
+		fprintf(stderr, "ksh: no $HOME, where would i even put it\n");
+		return 1;
+	}
+	if (n >= (int)sizeof(path)) {
+		fprintf(stderr, "ksh: config path too long\n");
+		return 1;
+	}
+
+	int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644); // O_EXCL = urs stays urs
+	FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
+	if (!f) {
+		if (errno == EEXIST) fprintf(stderr, "ksh: %s is already there, not touching it\n", path);
+		else fprintf(stderr, "ksh: %s: %s\n", path, strerror(errno));
+		if (fd >= 0) close(fd);
+		return 1;
+	}
+	int bad = 0;
+	for (size_t i = 0; i < sizeof(rc_default) / sizeof(rc_default[0]); i++)
+		bad |= fprintf(f, "%s\n", rc_default[i]) < 0;
+	if (fclose(f) || bad) {
+		fprintf(stderr, "ksh: couldnt write %s\n", path);
+		unlink(path); // half a config is worse than none
+		return 1;
+	}
+	printf("ksh: wrote %s\n", path);
+	return 0;
+}
+
 // ksh [-aCefnuxis] [-o name] [-c 'code' [name args..] | script [args..]]
 int main(int argc, char **argv) {
+	if (argc == 2 && !strcmp(argv[1], "--init-config")) return rc_init();
+
 	const char *code = NULL;
 	int i = 1, want_c = 0, force_i = 0, from_stdin = 0;
 
